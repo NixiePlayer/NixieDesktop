@@ -279,11 +279,21 @@ function AccountMenu({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (a
 	const engine = usePlayer();
 	const m = useMessages();
 	const name = auth.accountName ?? m.shell.signedIn;
+	const label = m.shell.account(name);
+	// This menu is also what starts the renderer's half of the updater, since it outlives every page.
+	const ready = useUpdateState().status === "ready";
 
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger
-				render={<Button variant="ghost" size="icon" className="rounded-full" aria-label={m.shell.account(name)} />}
+				render={
+					<Button
+						variant="ghost"
+						size="icon"
+						className="relative rounded-full"
+						aria-label={ready ? `${label}, ${m.shell.updateReady}` : label}
+					/>
+				}
 			>
 				{auth.avatarUrl ? (
 					<img src={auth.avatarUrl} alt="" className="size-7 rounded-full object-cover" />
@@ -292,6 +302,10 @@ function AccountMenu({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (a
 					<span className="bg-muted text-muted-foreground flex size-7 items-center justify-center rounded-full">
 						<User className="size-4" />
 					</span>
+				)}
+				{/* What is left once the toast is dismissed. It leads to Settings, whose About tab holds the restart. */}
+				{ready && (
+					<span className="bg-primary border-background absolute top-0.5 right-0.5 size-2.5 rounded-full border-2" />
 				)}
 			</DropdownMenuTrigger>
 			{/* Sized here rather than off the trigger, which is a round avatar: the menu would otherwise be
@@ -302,6 +316,15 @@ function AccountMenu({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (a
 					<DropdownMenuLabel>{name}</DropdownMenuLabel>
 				</DropdownMenuGroup>
 				<DropdownMenuSeparator />
+				<DropdownMenuItem render={<Link to="/settings" />}>
+					<Settings />
+					{m.shell.settings}
+					{ready && (
+						<span className="bg-primary ml-auto size-2 rounded-full">
+							<span className="sr-only">{m.shell.updateReady}</span>
+						</span>
+					)}
+				</DropdownMenuItem>
 				<DropdownMenuItem
 					onClick={() => {
 						engine.pause();
@@ -320,8 +343,6 @@ function NavRail({ open }: { open: boolean }) {
 	// The same list the "Save to playlist" submenu offers, so a playlist created, renamed or deleted
 	// anywhere shows here without either side knowing about the other.
 	const playlists = usePlaylists();
-	// The rail is also what starts the renderer's half of the updater, since it outlives every page.
-	const ready = useUpdateState().status === "ready";
 	const { playback } = usePlayback();
 	const m = useMessages();
 
@@ -330,7 +351,8 @@ function NavRail({ open }: { open: boolean }) {
 
 	return (
 		<nav className={cn("flex border-r border-border bg-sidebar transition-[width]", open ? "w-56" : "w-16")}>
-			<OverlayScroll className="min-w-0 flex-1" viewportClassName="flex flex-col gap-1 p-2">
+			{/* A long list has to scroll, not squeeze every row in the column to fit the window. */}
+			<OverlayScroll className="min-w-0 flex-1" viewportClassName="flex flex-col gap-1 p-2 *:shrink-0">
 				{navigation.map((item) => (
 					<Link key={item.to} to={item.to} className={itemClass} title={open ? undefined : m.shell[item.label]}>
 						<item.icon className="size-5 shrink-0" />
@@ -384,20 +406,6 @@ function NavRail({ open }: { open: boolean }) {
 								)}
 						</EntityContextMenu>
 					))}
-
-				<Link to="/settings" className={cn(itemClass, "mt-auto")} title={open ? undefined : m.shell.settings}>
-					<span className="relative shrink-0">
-						<Settings className="size-5" />
-						{ready && (
-							<>
-								{/* What is left once the toast is dismissed: the About row is where the restart is. */}
-								<span className="bg-primary border-sidebar absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2" />
-								<span className="sr-only">{m.shell.updateReady}</span>
-							</>
-						)}
-					</span>
-					{open && <span className="truncate">{m.shell.settings}</span>}
-				</Link>
 			</OverlayScroll>
 		</nav>
 	);

@@ -5,7 +5,7 @@ import type { UpdateState } from "#/shared/contracts";
 
 /**
  * The updater's state as the renderer sees it, held here rather than in the one row that used to
- * read it: the rail badges the Settings entry, the toast announces a build that is already
+ * read it: the account menu badges its Settings entry, the toast announces a build that is already
  * downloaded, and the About row still describes the whole lifecycle. Three readers of one fact, so
  * it is a store for the same reason the library and the ratings are.
  *
