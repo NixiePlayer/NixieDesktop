@@ -27,7 +27,7 @@ Everything it knows stays on your computer.
 
 > [!IMPORTANT]
 > **Nixie is beta software.** Things move, and some of them break. It runs on macOS,
-> Windows and Linux. The macOS builds are signed and notarized by Apple for Apple silicon
+> Windows and Linux. The macOS builds are signed, for Apple silicon
 > and Intel; the Windows installer is not signed yet, so Windows warns about it the first
 > time (see [Install](#install)); Linux ships as an x64 AppImage.
 
@@ -53,9 +53,9 @@ Whichever one you take, the app then checks for updates on its own, downloads th
 background, and asks nothing of you beyond a restart. If you never restart, the update
 installs the next time you quit.
 
-**macOS.** Every release is signed and notarized by Apple, the disk image as well as the
-app inside it, so it opens on a double click with no right-click trick and no Gatekeeper
-warning at either step.
+**macOS.** Both the disk image and the app inside it are signed, so they open on a double
+click with no right-click trick. The first time you open Nixie, macOS asks you to confirm,
+as it does for any app downloaded outside the App Store.
 
 **Windows.** The installer is not signed, because a code signing certificate is an annual
 bill this project does not have. Windows notices: SmartScreen shows a blue "Windows
