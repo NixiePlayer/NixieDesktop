@@ -9,3 +9,11 @@ auditConfig:
     # (shadcn > fast-glob / ts-morph > micromatch > braces), a dev-only tool that is not packaged and
     # globs its own fixed patterns. Remove once shadcn or micromatch drops braces.
     - GHSA-vfj7-8cjw-p6xm
+overrides:
+  # tar 7 has high advisories fixed only in tar 8, and electron-builder 26 still asks for tar 7, both
+  # directly and through @electron/rebuild > node-gyp 12. node-gyp 12 pipes into tar.extract(), which
+  # tar 8 no longer supports, so node-gyp moves to 13.2, the first release made for tar 8, rather than
+  # having its tar replaced. Remove each line once its parent asks for the fixed version itself:
+  # https://github.com/electron-userland/electron-builder/issues/10683
+  "app-builder-lib>tar": ^8.0.2
+  "@electron/rebuild>node-gyp": ^13.2.0
