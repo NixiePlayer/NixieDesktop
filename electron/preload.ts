@@ -57,6 +57,7 @@ const bridge: NixieBridge = {
 	auth: {
 		state: () => ipcRenderer.invoke("auth:state"),
 		browsers: () => ipcRenderer.invoke("auth:browsers"),
+		allowBrowser: (browser: string) => ipcRenderer.invoke("auth:allow-browser", browser),
 		importFromBrowser: (account: BrowserAccount) => ipcRenderer.invoke("auth:import-browser", account),
 		chooseAccount: (index: number) => ipcRenderer.invoke("auth:choose-account", index),
 		signOut: () => ipcRenderer.invoke("auth:sign-out"),

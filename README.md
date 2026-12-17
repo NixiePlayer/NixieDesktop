@@ -233,9 +233,9 @@ file locked, so a profile can be missing from the list until you quit that brows
 extension has no such problem). And on macOS the first read asks for your Keychain
 password, which is macOS asking whether Nixie may read that browser's key. Recent macOS
 versions also keep one app out of another app's data until you allow it: when that blocks
-the read, Nixie opens on a screen asking you to turn it on under System Settings, Privacy &
-Security, Full Disk Access, and to restart it. Nixie Link reads nothing off disk and needs
-neither.
+the read, Nixie offers to open that browser's folder in the system's own panel, and pressing
+Allow there lets it read that browser and no other. Full Disk Access is not needed. Nixie
+Link reads nothing off disk and needs neither.
 
 Nixie reaches YouTube through the private interface the YouTube Music apps use, which
 Google does not publish or support. Nothing about you leaves this device to anyone else,

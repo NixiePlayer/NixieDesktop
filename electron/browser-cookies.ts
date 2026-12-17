@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { access, copyFile, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { BrowserAccount } from "../src/shared/contracts";
@@ -98,7 +98,7 @@ const CHROMIUM_PROFILE = /^(?:Default|Profile \d{1,3})$/;
  * gets this message: a Windows `EPERM` is far more likely a running browser holding its store.
  */
 export const DATA_ACCESS_REFUSED =
-	"macOS refused Nixie access to the browser's data. Allow Nixie in System Settings, Privacy & Security, Full Disk Access, then restart Nixie";
+	"macOS refused Nixie access to the browser's data. Allow Nixie to read that browser, then try again";
 
 export function accessRefusal(error: unknown, platform = process.platform) {
 	const code = (error as { code?: unknown } | undefined)?.code;
@@ -106,22 +106,28 @@ export function accessRefusal(error: unknown, platform = process.platform) {
 }
 
 /**
- * Whether macOS refuses this app every browser's data, which no row, no retry and no Keychain answer
- * gets past. macOS decides it per app rather than per browser, so one refused root is the answer for
- * all of them, and a browser that is not installed answers `ENOENT`, which is not a refusal.
+ * Whether macOS refuses this app one browser's data, which no retry and no Keychain answer gets past.
+ * macOS decides it per folder, so a refused Firefox says nothing about a linked Chrome, and a browser
+ * that is not installed answers `ENOENT`, which is not a refusal.
  */
-export async function browserDataRefused() {
-	if (process.platform !== "darwin") return false;
-	const roots = [...CHROMIUM_BROWSERS.map(chromiumRoot), firefoxRoot()];
-	const refused = await Promise.all(
-		roots.map((root) =>
-			readdir(root).then(
-				() => false,
-				(error: unknown) => Boolean(accessRefusal(error))
-			)
-		)
+export async function browserRefused(
+	browser: string,
+	read: (path: string) => Promise<unknown> = readdir,
+	platform = process.platform
+) {
+	const root = browserRoot(browser);
+	if (!root) return false;
+	return read(root).then(
+		() => false,
+		(error: unknown) => Boolean(accessRefusal(error, platform))
 	);
-	return refused.includes(true);
+}
+
+/** Every installed browser whose data macOS refuses, each of which the reader can allow on its own. */
+export async function refusedBrowsers(read?: (path: string) => Promise<unknown>, platform = process.platform) {
+	const names = [...CHROMIUM_BROWSERS.map(({ name }) => name), "Firefox"];
+	const refused = await Promise.all(names.map((name) => browserRefused(name, read, platform)));
+	return names.filter((_, index) => refused[index]);
 }
 
 function rethrowRefusal(error: unknown): never {
@@ -188,6 +194,22 @@ export function firefoxRoot(platform = process.platform, env = process.env, home
 	if (platform === "darwin") return join(home, "Library", "Application Support", "Firefox", "Profiles");
 	if (platform === "win32") return join(env.APPDATA ?? home, "Mozilla", "Firefox", "Profiles");
 	return join(home, ".mozilla", "firefox");
+}
+
+/** The directory one browser's profiles are listed from, or nothing for a name outside the table. */
+function browserRoot(name: string) {
+	const browser = CHROMIUM_BROWSERS.find((candidate) => candidate.name === name);
+	return browser ? chromiumRoot(browser) : name === "Firefox" ? firefoxRoot() : undefined;
+}
+
+/**
+ * The folder macOS protects for one browser, which the reader has to pick in an open panel to allow it:
+ * that pick is the only request macOS answers on the spot, since a refused read raises no prompt. What
+ * it protects for Firefox is the folder above the profiles this module lists.
+ */
+export function browserFolder(name: string) {
+	const root = browserRoot(name);
+	return root && name === "Firefox" ? dirname(root) : root;
 }
 
 interface ChromiumProfileInfo {
@@ -666,13 +688,7 @@ export async function readYouTubeCookies(account: BrowserAccount): Promise<Impor
 	if (!location) {
 		// `locateProfiles` lists what it can and skips the rest, so a root macOS refused looks like an
 		// absent profile. The linked browser's root is asked once more to tell the two apart.
-		const browser = CHROMIUM_BROWSERS.find((candidate) => candidate.name === account.browser);
-		const root = browser ? chromiumRoot(browser) : account.browser === "Firefox" ? firefoxRoot() : undefined;
-		if (root) {
-			await readdir(root).catch((error: unknown) => {
-				if (accessRefusal(error)) rethrowRefusal(error);
-			});
-		}
+		if (await browserRefused(account.browser)) throw new Error(DATA_ACCESS_REFUSED);
 		throw new Error("Unsupported browser profile");
 	}
 

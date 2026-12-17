@@ -1,10 +1,17 @@
-import { ChevronRight, Globe, Puzzle } from "lucide-react";
+import { ChevronRight, Globe, LockOpen, Puzzle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import markDev from "#/assets/logo-dev.png";
 import markProd from "#/assets/logo.png";
 import { useMessages } from "#/lib/i18n";
 import { platform } from "#/lib/platform";
-import type { AuthState, BrowserAccount, ExtensionSource, GoogleAccount } from "#/shared/contracts";
+import type {
+	AuthState,
+	BlockedBrowser,
+	BrowserList,
+	BrowserAccount,
+	ExtensionSource,
+	GoogleAccount,
+} from "#/shared/contracts";
 import { DiagnosticReport } from "./diagnostic-report";
 import { OverlayScroll } from "./overlay-scroll";
 import { Button } from "./ui/button";
@@ -92,6 +99,76 @@ function AccountRow({
 			</span>
 			<ChevronRight className="text-muted-foreground ml-auto size-4 shrink-0" />
 		</button>
+	);
+}
+
+/** A browser macOS keeps from Nixie, which has no account to name until the reader allows its folder. */
+function BlockedBrowserRow({
+	blocked,
+	disabled,
+	onAllow,
+}: {
+	blocked: BlockedBrowser;
+	disabled: boolean;
+	onAllow: () => void;
+}) {
+	const m = useMessages();
+	return (
+		<button
+			type="button"
+			disabled={disabled}
+			onClick={onAllow}
+			className="border-border bg-card hover:bg-accent flex items-center gap-3 rounded-xl border p-3 text-left transition-colors disabled:pointer-events-none disabled:opacity-60"
+		>
+			{blocked.icon ? (
+				<img src={blocked.icon} alt="" className="size-8 shrink-0" />
+			) : (
+				<span className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-md">
+					<Globe className="text-muted-foreground size-4" />
+				</span>
+			)}
+			<span className="flex min-w-0 flex-col">
+				<span className="truncate text-sm font-medium">{m.signin.allowBrowser(blocked.browser)}</span>
+				<span className="text-muted-foreground truncate text-xs">{m.signin.allowBrowserDetail}</span>
+			</span>
+			<LockOpen className="text-muted-foreground ml-auto size-4 shrink-0" />
+		</button>
+	);
+}
+
+/**
+ * Shown once a folder was picked and macOS still refuses the browser: the same permission, switched on
+ * by hand. It restarts rather than checking again, since a permission from System Settings may reach
+ * only a process started after it.
+ */
+function StillBlocked({ browser }: { browser: string }) {
+	const m = useMessages();
+	const [busy, setBusy] = useState(false);
+	return (
+		<div className="border-border flex flex-col items-start gap-3 rounded-xl border border-dashed p-4">
+			<p className="text-muted-foreground text-sm">{m.signin.dataAccess.stillBlocked(browser)}</p>
+			<ol className="text-muted-foreground list-decimal space-y-1 pl-5 text-sm">
+				<li>{m.signin.dataAccess.stepOpen}</li>
+				<li>{m.signin.dataAccess.stepTurnOn(browser)}</li>
+				<li>{m.signin.dataAccess.stepRestart}</li>
+			</ol>
+			<div className="flex flex-wrap gap-2">
+				<Button variant="outline" size="sm" onClick={() => void window.nixie?.app.openPrivacySettings()}>
+					{m.signin.dataAccess.openSettings}
+				</Button>
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={busy}
+					onClick={() => {
+						setBusy(true);
+						void window.nixie?.app.relaunch().finally(() => setBusy(false));
+					}}
+				>
+					{m.signin.dataAccess.restart}
+				</Button>
+			</div>
+		</div>
 	);
 }
 
@@ -258,19 +335,20 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	// Undefined until detection answers, so the empty state never renders over a running scan.
-	const [accounts, setAccounts] = useState<BrowserAccount[] | undefined>(undefined);
+	const [browsers, setBrowsers] = useState<BrowserList | undefined>(undefined);
+	// The browser whose folder was picked to no effect, which is when the manual way is worth its space.
+	const [stillBlocked, setStillBlocked] = useState<string | undefined>(undefined);
 	const [sources, setSources] = useState<ExtensionSource[]>([]);
 	// Set when the browser just picked holds several Google accounts: the view asks which one instead.
 	const [choices, setChoices] = useState<GoogleAccount[] | undefined>(undefined);
 
-	const findAccounts = useCallback(() => {
-		setAccounts(undefined);
-		void window.nixie?.auth
-			.browsers()
-			.then(setAccounts)
-			.catch(() => setAccounts([]));
+	const findAccounts = useCallback(async () => {
+		setBrowsers(undefined);
+		const found = await window.nixie?.auth.browsers().catch(() => ({ accounts: [], blocked: [] }));
+		setBrowsers(found);
+		return found;
 	}, []);
-	useEffect(findAccounts, [findAccounts]);
+	useEffect(() => void findAccounts(), [findAccounts]);
 
 	// Read once and follow the pushes, since the reader installs the extension with this screen open.
 	useEffect(() => {
@@ -298,6 +376,19 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 				setError(reason.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, ""))
 			)
 			.finally(() => setBusy(false));
+	};
+
+	const allow = async (browser: string) => {
+		setError("");
+		setBusy(true);
+		const access = await window.nixie?.auth.allowBrowser(browser).catch(() => "refused" as const);
+		setBusy(false);
+		if (access === "refused") return setStillBlocked(browser);
+		if (access !== "allowed") return;
+		setStillBlocked(undefined);
+		const found = await findAccounts();
+		// The row it was allowed from is gone now, so a browser that holds no session has to say so.
+		if (!found?.accounts.some((account) => account.browser === browser)) setError(m.signin.allowedNotSignedIn(browser));
 	};
 
 	return (
@@ -359,7 +450,7 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 									/>
 								)}
 
-								{accounts === undefined ? (
+								{browsers === undefined ? (
 									<div className="flex flex-col gap-2">
 										{[0, 1].map((row) => (
 											<div key={row} className="border-border flex items-center gap-3 rounded-xl border p-3">
@@ -371,10 +462,10 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 											</div>
 										))}
 									</div>
-								) : accounts.length > 0 ? (
-									<div className="flex flex-col gap-3">
-										<div className="flex flex-col gap-2">
-											{accounts.map((account) => (
+								) : browsers.accounts.length + browsers.blocked.length > 0 ? (
+									<div className="flex flex-col items-start gap-3">
+										<div className="flex w-full flex-col gap-2">
+											{browsers.accounts.map((account) => (
 												<AccountRow
 													key={`${account.browser}-${account.profile}`}
 													account={account}
@@ -382,8 +473,26 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 													onSelect={() => run(window.nixie?.auth.importFromBrowser(account))}
 												/>
 											))}
+											{browsers.blocked.map((blocked) => (
+												<BlockedBrowserRow
+													key={blocked.browser}
+													blocked={blocked}
+													disabled={busy}
+													onAllow={() => void allow(blocked.browser)}
+												/>
+											))}
 										</div>
-										<p className="text-muted-foreground text-sm">{m.signin.accountsNote}</p>
+										{stillBlocked && <StillBlocked browser={stillBlocked} />}
+										{browsers.blocked.length > 0 && (
+											<p className="text-muted-foreground text-sm">{m.signin.allowBrowserNote}</p>
+										)}
+										{browsers.accounts.length > 0 ? (
+											<p className="text-muted-foreground text-sm">{m.signin.accountsNote}</p>
+										) : (
+											<Button variant="outline" size="sm" disabled={busy} onClick={() => void findAccounts()}>
+												{m.signin.checkAgain}
+											</Button>
+										)}
 									</div>
 								) : (
 									<div className="border-border flex flex-col items-start gap-3 rounded-xl border border-dashed p-4">
@@ -416,7 +525,7 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 												</>
 											)}
 										</p>
-										<Button variant="outline" size="sm" onClick={findAccounts}>
+										<Button variant="outline" size="sm" onClick={() => void findAccounts()}>
 											{m.signin.checkAgain}
 										</Button>
 									</div>
@@ -509,17 +618,38 @@ export function PremiumRequiredView({ onSignedOut }: { onSignedOut: (auth: AuthS
 }
 
 /**
- * What a Mac that has not allowed Nixie gets instead of the app. macOS refuses it every other app's
- * data, so the browser profile the session lives in cannot be re-read, and a session that is not
- * re-read is rotated out from under playback within minutes: the app looks signed in and plays
- * nothing. Full Disk Access is the grant that covers it, and macOS applies it only to a process
- * started afterwards, which is why the second button restarts rather than checking again. The
- * extension reads nothing off disk, so it is the way round for anyone who would rather not grant it,
- * and the disclosure of what the grant reaches is stated beside it rather than left to System Settings.
+ * What a Mac that refuses Nixie the linked browser gets instead of the app. A session that is not
+ * re-read is rotated out from under playback within minutes: the app looks signed in and plays nothing.
+ * The way out is that browser's folder, picked in the system panel, which macOS applies at once. The
+ * extension reads nothing off disk, so it is the way round for anyone who would rather not allow that.
  */
-export function DataAccessView({ onUseLink }: { onUseLink: () => void }) {
+export function DataAccessView({
+	browser,
+	onAllowed,
+	onUseLink,
+}: {
+	browser: string;
+	onAllowed: (auth: AuthState) => void;
+	onUseLink: () => void;
+}) {
 	const m = useMessages();
 	const [busy, setBusy] = useState(false);
+	const [stillBlocked, setStillBlocked] = useState(false);
+
+	const allow = async () => {
+		const bridge = window.nixie;
+		if (!bridge) return;
+		setBusy(true);
+		try {
+			const access = await bridge.auth.allowBrowser(browser);
+			if (access === "allowed") return onAllowed(await bridge.auth.state());
+			if (access === "refused") setStillBlocked(true);
+		} catch {
+			setStillBlocked(true);
+		} finally {
+			setBusy(false);
+		}
+	};
 
 	return (
 		<div className="bg-background relative flex h-full">
@@ -531,29 +661,14 @@ export function DataAccessView({ onUseLink }: { onUseLink: () => void }) {
 					<div className="my-auto flex w-full max-w-sm flex-col gap-6">
 						<div className="flex flex-col gap-3">
 							<img src={MARK} alt="" className="size-11 rounded-xl lg:hidden" />
-							<h1 className="text-2xl font-bold tracking-tight">{m.signin.dataAccess.title}</h1>
-							<p className="text-muted-foreground text-sm">{m.signin.dataAccess.why}</p>
-							<ol className="text-muted-foreground list-decimal space-y-1 pl-5 text-sm">
-								<li>{m.signin.dataAccess.stepOpen}</li>
-								<li>{m.signin.dataAccess.stepTurnOn}</li>
-								<li>{m.signin.dataAccess.stepRestart}</li>
-							</ol>
+							<h1 className="text-2xl font-bold tracking-tight">{m.signin.dataAccess.title(browser)}</h1>
+							<p className="text-muted-foreground text-sm">{m.signin.dataAccess.why(browser)}</p>
+							<p className="text-muted-foreground text-sm">{m.signin.dataAccess.how(browser)}</p>
 						</div>
-						<div className="flex flex-wrap gap-2">
-							<Button onClick={() => void window.nixie?.app.openPrivacySettings()}>
-								{m.signin.dataAccess.openSettings}
-							</Button>
-							<Button
-								variant="outline"
-								disabled={busy}
-								onClick={() => {
-									setBusy(true);
-									void window.nixie?.app.relaunch().finally(() => setBusy(false));
-								}}
-							>
-								{m.signin.dataAccess.restart}
-							</Button>
-						</div>
+						<Button className="self-start" disabled={busy} onClick={() => void allow()}>
+							{m.signin.allowBrowser(browser)}
+						</Button>
+						{stillBlocked && <StillBlocked browser={browser} />}
 						<p className="text-muted-foreground text-sm">
 							{m.signin.dataAccess.linkBefore}
 							<button type="button" onClick={onUseLink} className="text-foreground underline underline-offset-4">

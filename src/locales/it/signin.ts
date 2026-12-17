@@ -29,6 +29,12 @@ export const signin: typeof en = {
 	noBrowserBefore: "Nessun browser con accesso effettuato. Accedi a",
 	noBrowserAfter: "in Chrome, Brave, Edge, Vivaldi o Firefox, poi controlla di nuovo.",
 	checkAgain: "Controlla di nuovo",
+	allowBrowser: (browser) => `Consenti l'accesso a ${browser}`,
+	allowBrowserDetail: "macOS nasconde i suoi account a Nixie",
+	allowBrowserNote:
+		"macOS nasconde i dati di un browser alle altre app finché non lo consenti. Nixie apre per te la cartella di quel browser: premi Consenti senza cambiare cartella. Da quel momento Nixie può leggere quel browser e nessun altro, e vi cerca solo la tua sessione YouTube.",
+	allowedNotSignedIn: (browser) =>
+		`Ora Nixie può leggere ${browser}, ma non vi ha trovato una sessione YouTube. Accedi lì a music.youtube.com, poi controlla di nuovo.`,
 	chooseTitle: "Scegli un account",
 	chooseIntro:
 		"In questo browser hai effettuato l'accesso a più di un account Google. Scegli quello che Nixie deve usare. Per cambiarlo in seguito, esci e accedi di nuovo.",
@@ -43,15 +49,18 @@ export const signin: typeof en = {
 		openYouTubeMusic: "Apri YouTube Music",
 	},
 	dataAccess: {
-		title: "Consenti a Nixie di leggere il tuo browser",
-		why: "Nixie resta collegato leggendo la sessione YouTube salvata nel tuo browser, e la rilegge ogni pochi minuti perché Google continua a sostituirla. macOS sta bloccando questa lettura, quindi non si può riprodurre nulla finché non la consenti.",
-		stepOpen: "Apri Impostazioni di Sistema, poi Privacy e sicurezza, poi Accesso completo al disco.",
-		stepTurnOn: "Attiva Nixie.",
+		title: (browser) => `Consenti a Nixie di leggere ${browser}`,
+		why: (browser) =>
+			`Nixie resta collegato leggendo la sessione YouTube salvata in ${browser}, e la rilegge ogni pochi minuti perché Google continua a sostituirla. macOS sta bloccando questa lettura, quindi non si può riprodurre nulla finché non la consenti.`,
+		how: (browser) =>
+			`Nixie apre per te la cartella di ${browser}: premi Consenti senza cambiare cartella. Da quel momento Nixie può leggere quella cartella, non il resto del disco.`,
+		stillBlocked: (browser) => `macOS blocca ancora ${browser}. Riprova senza cambiare cartella, oppure attivalo tu:`,
+		stepOpen: "Apri Impostazioni di Sistema, poi Privacy e sicurezza, poi File e cartelle.",
+		stepTurnOn: (browser) => `Sotto Nixie, attiva ${browser}.`,
 		stepRestart: "Riavvia Nixie.",
 		openSettings: "Apri Impostazioni di Sistema",
 		restart: "Riavvia Nixie",
-		linkBefore:
-			"L'accesso completo al disco permette a Nixie di leggere i file conservati dalle altre app, non solo quelli del tuo browser. Se preferisci non consentirlo, ",
+		linkBefore: "Se preferisci non consentirlo, ",
 		useLink: "collegati tramite Nixie Link",
 		linkAfter: ", che legge invece la sessione attraverso il browser.",
 	},

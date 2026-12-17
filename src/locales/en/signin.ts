@@ -28,6 +28,12 @@ export const signin = {
 	noBrowserBefore: "No signed-in browser found. Sign in at",
 	noBrowserAfter: "in Chrome, Brave, Edge, Vivaldi, or Firefox, then check again.",
 	checkAgain: "Check again",
+	allowBrowser: (browser: string) => `Allow access to ${browser}`,
+	allowBrowserDetail: "macOS keeps its accounts from Nixie",
+	allowBrowserNote:
+		"macOS keeps a browser's data from other apps until you allow it. Nixie opens that browser's folder for you: press Allow, and leave the folder as it is. Nixie can then read that browser and no other, and looks there only for your YouTube session.",
+	allowedNotSignedIn: (browser: string) =>
+		`Nixie can read ${browser} now, but found no YouTube session in it. Sign in at music.youtube.com there, then check again.`,
 	chooseTitle: "Choose an account",
 	chooseIntro:
 		"This browser is signed in to more than one Google account. Choose the one Nixie uses. To change it later, sign out and sign in again.",
@@ -42,15 +48,19 @@ export const signin = {
 		openYouTubeMusic: "Open YouTube Music",
 	},
 	dataAccess: {
-		title: "Allow Nixie to read your browser",
-		why: "Nixie stays signed in by reading the YouTube session saved in your browser, and reads it again every few minutes because Google keeps replacing it. macOS is blocking that read, so nothing can play until you allow it.",
-		stepOpen: "Open System Settings, then Privacy & Security, then Full Disk Access.",
-		stepTurnOn: "Turn on Nixie.",
+		title: (browser: string) => `Allow Nixie to read ${browser}`,
+		why: (browser: string) =>
+			`Nixie stays signed in by reading the YouTube session saved in ${browser}, and reads it again every few minutes because Google keeps replacing it. macOS is blocking that read, so nothing can play until you allow it.`,
+		how: (browser: string) =>
+			`Nixie opens ${browser}'s folder for you: press Allow, and leave the folder as it is. Nixie can then read that folder, not the rest of your disk.`,
+		stillBlocked: (browser: string) =>
+			`macOS still blocks ${browser}. Try again without changing the folder, or turn it on yourself:`,
+		stepOpen: "Open System Settings, then Privacy & Security, then Files & Folders.",
+		stepTurnOn: (browser: string) => `Under Nixie, turn on ${browser}.`,
 		stepRestart: "Restart Nixie.",
 		openSettings: "Open System Settings",
 		restart: "Restart Nixie",
-		linkBefore:
-			"Full Disk Access lets Nixie read files other apps keep, not only your browser's. If you would rather not allow that, ",
+		linkBefore: "If you would rather not allow that, ",
 		useLink: "connect through Nixie Link",
 		linkAfter: ", which reads the session through the browser instead.",
 	},

@@ -4,6 +4,9 @@ export const main = {
 	playback: "Playback",
 	startupFailed: "Nixie could not start",
 	unknownStartupError: "Unknown startup error",
+	allowBrowser: "Allow",
+	allowBrowserMessage: (browser: string) =>
+		`Press Allow to let Nixie read ${browser}'s folder. Leave the folder as it is.`,
 	/**
 	 * Every value here is byte-identical to the English `Error` a sign-in path throws, in `main.ts`,
 	 * `browser-cookies.ts` or `native-host-server.ts`: main translates a rejection by finding its message
@@ -17,7 +20,7 @@ export const main = {
 		unlockKeyringToPair: "Unlock a system keyring before pairing the extension",
 		browserGone: "That browser is no longer connected",
 		dataAccessRefused:
-			"macOS refused Nixie access to the browser's data. Allow Nixie in System Settings, Privacy & Security, Full Disk Access, then restart Nixie",
+			"macOS refused Nixie access to the browser's data. Allow Nixie to read that browser, then try again",
 		keyringLocked: "Nixie could not read the system keyring. Unlock the keyring and try again.",
 		keyringMissing: "Nixie could not read the system keyring. Install libsecret-tools and try again.",
 		unsupportedProfile: "Unsupported browser profile",

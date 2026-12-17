@@ -267,8 +267,8 @@ export interface AuthState {
 	 * its own status and not an error, since it is the account that is wrong for Nixie rather than
 	 * the sign-in, and the only way out of it is another account or a subscription.
 	 *
-	 * `data-refused` is macOS refusing Nixie the browser profiles, which a session read off disk needs
-	 * every few minutes to stay playable. Only a permission granted in System Settings changes it.
+	 * `data-refused` is macOS refusing Nixie the linked browser's profiles, which a session read off disk
+	 * needs every few minutes to stay playable. `browser` names it, and `allowBrowser` is the way out.
 	 *
 	 * `choose-account` is only ever an answer to a sign-in: the browser holds more than one Google
 	 * account, and the reader picks one of `accounts` before anything is linked.
@@ -277,6 +277,7 @@ export interface AuthState {
 	accountName?: string;
 	avatarUrl?: string;
 	accounts?: GoogleAccount[];
+	browser?: string;
 }
 
 /**
@@ -288,6 +289,22 @@ export interface GoogleAccount {
 	name: string;
 	avatarUrl?: string;
 }
+
+/** A browser installed here whose data macOS keeps from Nixie until the reader allows it. */
+export interface BlockedBrowser {
+	browser: string;
+	/** A data URL, like the one on `BrowserAccount`. */
+	icon?: string;
+}
+
+export interface BrowserList {
+	accounts: BrowserAccount[];
+	/** Always empty off macOS, the one platform that guards a browser's folder. */
+	blocked: BlockedBrowser[];
+}
+
+/** `refused` is a folder picked that left the browser as unreadable as it was. */
+export type BrowserAccess = "allowed" | "cancelled" | "refused";
 
 /** A browser profile on this computer that already holds a YouTube session. */
 export interface BrowserAccount {
@@ -494,7 +511,9 @@ export interface MediaCommand {
 export interface NixieBridge {
 	auth: {
 		state(): Promise<AuthState>;
-		browsers(): Promise<BrowserAccount[]>;
+		browsers(): Promise<BrowserList>;
+		/** Opens the system panel on that browser's folder, which is how macOS lets the reader allow it. */
+		allowBrowser(browser: string): Promise<BrowserAccess>;
 		importFromBrowser(account: BrowserAccount): Promise<AuthState>;
 		chooseAccount(index: number): Promise<AuthState>;
 		signOut(): Promise<AuthState>;
@@ -551,7 +570,7 @@ export interface NixieBridge {
 		info(): Promise<AppInfo>;
 		/** A value, not a call: the shell paints its window-control padding before an await could answer. */
 		platform: NixiePlatform;
-		/** Opens the macOS Full Disk Access pane. Does nothing on any other platform. */
+		/** Opens the macOS Files & Folders pane. Does nothing on any other platform. */
 		openPrivacySettings(): Promise<void>;
 		/** Restarts the app, which is when macOS applies a permission granted while it ran. */
 		relaunch(): Promise<void>;

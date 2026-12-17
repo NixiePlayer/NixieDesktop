@@ -1,9 +1,10 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
 	accessRefusal,
+	browserFolder,
 	type ChromiumRow,
 	cookieExpiry,
 	DATA_ACCESS_REFUSED,
@@ -16,6 +17,7 @@ import {
 	linuxStorageKey,
 	linuxStorageKeys,
 	profileIdentity,
+	refusedBrowsers,
 	storageKeyFromPassword,
 	stripDomainHash,
 	windowsWrappedKey,
@@ -230,6 +232,33 @@ describe("accessRefusal", () => {
 		expect(accessRefusal(Object.assign(new Error("x"), { code: "ENOENT" }), "darwin")).toBeUndefined();
 		expect(accessRefusal(Object.assign(new Error("x"), { code: "EPERM" }), "win32")).toBeUndefined();
 		expect(accessRefusal(undefined, "darwin")).toBeUndefined();
+	});
+});
+
+describe("refusedBrowsers", () => {
+	const refusal = () => Promise.reject(Object.assign(new Error("x"), { code: "EPERM" }));
+	const missing = () => Promise.reject(Object.assign(new Error("x"), { code: "ENOENT" }));
+
+	it("names only the browsers macOS refuses, since it allows one folder without the others", async () => {
+		const read = (path: string) =>
+			/brave/i.test(path) ? refusal() : /firefox/i.test(path) ? Promise.resolve([]) : missing();
+		expect(await refusedBrowsers(read, "darwin")).toEqual(["Brave"]);
+	});
+
+	it("names nothing on a platform whose EPERM means something else", async () => {
+		expect(await refusedBrowsers(refusal, "win32")).toEqual([]);
+	});
+});
+
+describe("browserFolder", () => {
+	it("is the folder macOS protects, which for Firefox is the one above its profiles", () => {
+		expect(browserFolder("Firefox")).toBe(dirname(firefoxRoot()));
+		expect(browserFolder("Vivaldi")).toBeDefined();
+	});
+
+	it("knows no folder for a name outside the table", () => {
+		expect(browserFolder("../../etc")).toBeUndefined();
+		expect(browserFolder("constructor")).toBeUndefined();
 	});
 });
 

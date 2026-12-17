@@ -29,6 +29,8 @@ import { Parser } from "youtubei.js";
 import type {
 	AudioQuality,
 	AuthState,
+	BrowserAccess,
+	BrowserList,
 	ExtensionSource,
 	PersistedState,
 	ScrollGesture,
@@ -53,11 +55,13 @@ import {
 } from "../src/shared/validation";
 import {
 	BROWSER_BUNDLE_IDS,
-	browserDataRefused,
+	browserFolder,
+	browserRefused,
 	DATA_ACCESS_REFUSED,
 	type ImportedCookie,
 	listBrowserAccounts,
 	readYouTubeCookies,
+	refusedBrowsers,
 } from "./browser-cookies";
 import { configureRestrictedEvaluator, evaluateRestricted } from "./decipher";
 import { LocalLogger } from "./logger";
@@ -196,19 +200,48 @@ function linkPath() {
 }
 
 /**
- * macOS refuses an app nobody allowed every other app's data, so a session read off a browser profile
- * cannot be kept fresh and stops playing within minutes of Google rotating it. A link through the
- * extension reads nothing off disk and is never blocked. Asked by `auth:state` rather than inside
- * `authState`, which `linkSession` also runs before the link it is about to write exists, so an
- * extension link would be refused over a disk read it never makes.
+ * The linked browser, when macOS refuses Nixie its data: a session read off that profile cannot be kept
+ * fresh and stops playing within minutes of Google rotating it. A link through the extension reads
+ * nothing off disk and is never blocked, and with no link at all the sign-in view offers each refused
+ * browser itself. Asked by `auth:state` rather than inside `authState`, which `linkSession` also runs
+ * before the link it is about to write exists.
  */
-async function dataAccessBlocked() {
-	const link: unknown = await readFile(linkPath(), "utf8").then(
-		(raw) => JSON.parse(raw) as unknown,
-		() => undefined
-	);
-	const extension = typeof link === "object" && link !== null && (link as { source?: unknown }).source === "extension";
-	return !extension && (await browserDataRefused());
+async function blockedLink() {
+	try {
+		const link: unknown = JSON.parse(await readFile(linkPath(), "utf8"));
+		validateLinkedAccount(link);
+		return link.source !== "extension" && (await browserRefused(link.browser)) ? link.browser : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Asks the reader for one browser's folder through the system open panel. macOS raises no prompt for
+ * another app's data, but a folder picked in its own panel is allowed at once, with everything under it,
+ * and stays allowed after a restart. The path comes from the table and the picked one is never used: the
+ * answer is whether the browser's own folder can be read now, so picking another folder is a refusal.
+ */
+async function allowBrowser(browser: unknown): Promise<BrowserAccess> {
+	const folder = typeof browser === "string" ? browserFolder(browser) : undefined;
+	if (typeof browser !== "string" || !folder) throw new TypeError("Invalid browser");
+	const m = messagesFor(appLanguage()).main;
+	const result = await dialog.showOpenDialog(mainWindow!, {
+		defaultPath: folder,
+		message: m.allowBrowserMessage(browser),
+		buttonLabel: m.allowBrowser,
+		// The folder sits in `~/Library`, which the panel hides unless it is told otherwise.
+		properties: ["openDirectory", "showHiddenFiles"],
+	});
+	if (result.canceled) return "cancelled";
+	const access = (await browserRefused(browser)) ? "refused" : "allowed";
+	await logger.write(access === "allowed" ? "info" : "warn", `browser access: ${browser} ${access}`);
+	if (access === "allowed") {
+		// The failed read stamped its minute, and the state asked for next has to read the profile again.
+		refreshedAt = 0;
+		lastBrowserRefreshFailure = undefined;
+	}
+	return access;
 }
 
 /**
@@ -399,7 +432,10 @@ async function refreshLinkedCookies() {
 					// The shell is already up and would go on looking signed in while every stream is refused, so
 					// the permission screen replaces it the moment macOS starts refusing, not at the next launch.
 					if (reason === DATA_ACCESS_REFUSED && mainWindow && !mainWindow.isDestroyed()) {
-						mainWindow.webContents.send("auth:state", { status: "data-refused" } satisfies AuthState);
+						mainWindow.webContents.send("auth:state", {
+							status: "data-refused",
+							browser: link.browser,
+						} satisfies AuthState);
 					}
 				}
 				lastBrowserRefreshFailure = reason;
@@ -810,13 +846,23 @@ function checkForUpdates() {
 }
 
 function registerIpc() {
-	handle("auth:state", async () =>
-		(await dataAccessBlocked()) ? ({ status: "data-refused" } satisfies AuthState) : authState()
-	);
-	handle("auth:browsers", async () => {
-		const accounts = await listBrowserAccounts(app.getApplicationNameForProtocol("https://"));
-		return Promise.all(accounts.map(async (account) => ({ ...account, icon: await browserIcon(account.browser) })));
+	handle("auth:state", async () => {
+		const browser = await blockedLink();
+		return browser ? ({ status: "data-refused", browser } satisfies AuthState) : authState();
 	});
+	handle("auth:browsers", async () => {
+		const [accounts, blocked] = await Promise.all([
+			listBrowserAccounts(app.getApplicationNameForProtocol("https://")),
+			refusedBrowsers(),
+		]);
+		return {
+			accounts: await Promise.all(
+				accounts.map(async (account) => ({ ...account, icon: await browserIcon(account.browser) }))
+			),
+			blocked: await Promise.all(blocked.map(async (browser) => ({ browser, icon: await browserIcon(browser) }))),
+		} satisfies BrowserList;
+	});
+	handle("auth:allow-browser", (_event, browser) => allowBrowser(browser));
 	handle("auth:import-browser", (_event, account) => importFromBrowser(account).catch(readableError));
 	handle("auth:choose-account", (_event, index) => chooseAccount(index).catch(readableError));
 	handle("auth:extension-sources", () => nativeHost.connections());
@@ -931,14 +977,14 @@ function registerIpc() {
 		autoUpdater.quitAndInstall();
 	});
 
-	// A fixed pane, never a URL the renderer names. Full Disk Access is the grant that covers another
-	// app's data, which is what the browser profiles are to macOS.
+	// A fixed pane, never a URL the renderer names. macOS lists a browser there, switched off, under the
+	// app it refused. Full Disk Access has no link of its own any more: macOS 27.3 dropped its anchor.
 	handle("app:privacy-settings", async () => {
 		if (process.platform !== "darwin") return;
-		await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles");
+		await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders");
 	});
-	// macOS applies a Full Disk Access grant only to a process started after it, so the permission screen
-	// restarts rather than checking again. `app.exit` skips `before-quit`, so the session is saved here.
+	// macOS may apply a permission switched on in System Settings only to a process started after it, so
+	// the permission screen restarts rather than checking again. `app.exit` skips `before-quit`, so the session is saved here.
 	handle("app:relaunch", async () => {
 		await stateStore.save(stateStore.snapshot).catch(() => {});
 		app.relaunch();

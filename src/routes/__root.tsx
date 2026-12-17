@@ -91,10 +91,10 @@ function RootComponent() {
 						// A real session that holds no subscription. Not the sign-in view: nothing failed there,
 						// and there is nothing on it to press that would change the answer.
 						<PremiumRequiredView onSignedOut={changeAuth} />
-					) : auth.status === "data-refused" && !useLink ? (
-						// Ahead of the sign-in view, whose browser list macOS leaves empty, and in place of a shell
-						// that would look signed in and play nothing.
-						<DataAccessView onUseLink={() => setUseLink(true)} />
+					) : auth.status === "data-refused" && auth.browser && !useLink ? (
+						// In place of a shell that would look signed in and play nothing. The sign-in view has its own
+						// way to allow a browser, but here the account is linked already and only the folder is missing.
+						<DataAccessView browser={auth.browser} onAllowed={changeAuth} onUseLink={() => setUseLink(true)} />
 					) : (
 						<SignInView onSignedIn={changeAuth} />
 					))}

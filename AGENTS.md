@@ -66,6 +66,7 @@ Unofficial YouTube Music desktop client for macOS, Windows and Linux. Electron m
 - Path containment checks must also refuse `isAbsolute(relative(...))` (Windows cross-drive).
 - External links need their exact hostname in `externalHosts`.
 - Auth is a browser session read from disk (`browser-cookies.ts`) or pushed by the Nixie Link extension over a paired, HMAC-proved native messaging channel. No embedded Google sign-in, no OAuth device flow, no manual cookie paste, no bypass of Windows app-bound encryption.
+- macOS 27 refuses another app's data with `EPERM` and no prompt (`NSAppDataUsageDescription` changes nothing), per folder. The way in is the open panel on that browser's folder (`allowBrowser` in `main.ts`), never Full Disk Access.
 - Playback is refused only when the Premium probe answers `false`; `undefined` allows.
 - No offline downloads, no ads, sponsorship or paid features in the app. The app states it is unofficial on the sign-in view and About tab; do not remove that or disparage YouTube or Google. Sign-in copy is a disclosure: keep `README.md`, `PRIVACY.md`, `SECURITY.md` and `CONTEXT.md` consistent with it. A new lyrics source must be named in `PRIVACY.md` and `THIRD_PARTY_NOTICES.md`.
 
