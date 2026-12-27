@@ -281,6 +281,8 @@ function TopBar({
 			<div className="mac:pl-20 flex flex-1 items-center gap-1">
 				<Tooltip>
 					<TooltipTrigger
+						// For who stops on the button, not for a pointer on its way to a click.
+						delay={600}
 						render={
 							<Button
 								variant="ghost"
