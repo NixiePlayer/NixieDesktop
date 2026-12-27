@@ -475,12 +475,15 @@ export function ShelfSkeleton() {
 	return (
 		<div className="flex flex-col gap-4">
 			<Skeleton className="h-7 w-48" />
-			<div className="flex gap-4 overflow-hidden">
+			<div className="flex gap-4 overflow-hidden pb-2">
 				{Array.from({ length: 6 }, (_, index) => (
 					<div key={index} className="flex w-[calc((100%_-_5rem)/6)] min-w-40 shrink-0 flex-col gap-3">
 						<Skeleton className="aspect-square w-full rounded-lg" />
-						<Skeleton className="h-4 w-3/4" />
-						<Skeleton className="h-3 w-1/2" />
+						{/* Bar plus margins is the height of the text line each stands for. */}
+						<div className="flex flex-col gap-0.5">
+							<Skeleton className="my-0.5 h-4 w-3/4" />
+							<Skeleton className="my-0.5 h-3 w-1/2" />
+						</div>
 					</div>
 				))}
 			</div>
@@ -701,6 +704,24 @@ export function MediaList({
 					// would otherwise renumber every row under them.
 					rank={entityRank(item) ?? (ranked ? index + 1 : undefined)}
 				/>
+			))}
+		</div>
+	);
+}
+
+/** `MediaList` waiting for its answer, at the measurements `MediaRow` renders. */
+export function MediaListSkeleton({ rows }: { rows: number }) {
+	return (
+		<div className="flex flex-col">
+			{Array.from({ length: rows }, (_, index) => (
+				<div key={index} className="flex items-center gap-3 px-2 py-1.5">
+					<Skeleton className="size-12 shrink-0 rounded-lg" />
+					{/* Bar plus margins is the height of the text line each stands for. */}
+					<div className="flex min-w-0 flex-1 flex-col">
+						<Skeleton className="my-0.5 h-4 w-1/3" />
+						<Skeleton className="my-0.5 h-3 w-1/5" />
+					</div>
+				</div>
 			))}
 		</div>
 	);

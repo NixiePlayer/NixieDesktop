@@ -1,7 +1,16 @@
 import { Await, createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Play } from "lucide-react";
 import { playCollection } from "#/components/entity-menu";
-import { Artwork, entityRoute, ExplicitBadge, MediaList, MediaShelf, PageTitle } from "#/components/media";
+import {
+	Artwork,
+	entityRoute,
+	ExplicitBadge,
+	MediaList,
+	MediaListSkeleton,
+	MediaShelf,
+	PageTitle,
+	ShelfSkeleton,
+} from "#/components/media";
 import { Skeleton } from "#/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { queryMusic } from "#/lib/api";
@@ -99,23 +108,71 @@ function SearchHeader() {
 	);
 }
 
-/** Rows rather than the global grid: every tab of this page resolves into a list. */
+/**
+ * The card and the artist's top songs, drawn by the page and by its pending state alike. Under 896px
+ * of column the songs wrap below the card: half of anything narrower is the artwork and a few
+ * characters. The number clears the step the rail's labels make at 960px (a 304px column becomes 464px
+ * as the window narrows), which would otherwise split the block as the window shrinks.
+ *
+ * Side by side, the card is centred against the songs, so the row is held at the height of five of
+ * them (a 32px heading, five 60px rows): an artist with fewer, or none, must not move the card the
+ * reader is already on. Stacked, nothing is held, since the hole would sit in the middle of the page.
+ */
+const TOP_BLOCK = "grid grid-cols-1 gap-x-8 gap-y-10 @4xl:min-h-83 @4xl:grid-cols-2";
+const TOP_SONGS = 5;
+
+/**
+ * The page before its answer. A filtered tab resolves into a list, and the unfiltered one into the
+ * layout nearly every search gets, a top result with an artist behind it. Whether two shelves or three
+ * follow depends on what the top result is, so the heading that comes after them is not drawn yet.
+ */
 function SearchPending() {
+	const { q, filter } = Route.useSearch();
 	return (
-		<div>
+		<div className="@container">
 			<SearchHeader />
-			<div className="flex flex-col gap-2">
-				{Array.from({ length: 8 }, (_, index) => (
-					<div key={index} className="flex items-center gap-3 py-1">
-						<Skeleton className="size-12 shrink-0 rounded-md" />
-						<div className="flex flex-1 flex-col gap-2">
-							<Skeleton className="h-4 w-1/3" />
-							<Skeleton className="h-3 w-1/5" />
+			{q &&
+				(filter === "all" ? (
+					<div className="flex flex-col gap-10">
+						<div className={TOP_BLOCK}>
+							<TopResultSkeleton />
+							<TopSongsSkeleton />
 						</div>
+						<ShelfSkeleton />
+						<ShelfSkeleton />
+						<ShelfSkeleton />
 					</div>
+				) : (
+					<MediaListSkeleton rows={8} />
 				))}
-			</div>
 		</div>
+	);
+}
+
+function TopResultSkeleton() {
+	const m = useMessages();
+	return (
+		<section className="flex flex-col">
+			<h2 className="text-muted-foreground pb-3 text-sm font-medium">{m.pages.search.topResult}</h2>
+			<div className="flex flex-1 items-center gap-6">
+				<Skeleton className="size-44 shrink-0 rounded-lg" />
+				<div className="flex min-w-0 flex-1 flex-col gap-3">
+					<Skeleton className="h-3 w-16" />
+					<Skeleton className="h-8 w-3/5" />
+					<Skeleton className="h-4 w-2/5" />
+				</div>
+			</div>
+		</section>
+	);
+}
+
+function TopSongsSkeleton() {
+	const m = useMessages();
+	return (
+		<section className="flex flex-col">
+			<h2 className="text-muted-foreground pb-3 text-sm font-medium">{m.common.songs}</h2>
+			<MediaListSkeleton rows={TOP_SONGS} />
+		</section>
 	);
 }
 
@@ -144,22 +201,27 @@ function SearchPage() {
 
 			{q && items.length ? (
 				<div className="flex flex-col gap-10">
-					{/* The card and the artist's top songs read as one block, and split in half rather
-					    than each running the full width. Under 896px of column the songs wrap below the
-					    card: half of anything narrower is the artwork and a few characters. The number
-					    clears the step the rail's labels make at 960px (a 304px column becomes 464px as
-					    the window narrows), which would otherwise split the block as the window shrinks. */}
-					<div className={cn("grid gap-x-8 gap-y-10", artistId && artist && "@4xl:grid-cols-2")}>
-						{top && <TopResult item={top} queue={toTracks(items)} context={context} details={artist} />}
-						{artistId && artist && (
-							<Await promise={artist} fallback={<Skeleton className="h-56 w-full rounded-xl" />}>
-								{(page) => <ArtistTopSongs items={page.items} artistId={artistId} />}
-							</Await>
-						)}
-					</div>
+					{top && (
+						<div className={artistId && artist ? TOP_BLOCK : "grid grid-cols-1"}>
+							<TopResult item={top} queue={toTracks(items)} context={context} details={artist} />
+							{artistId && artist && (
+								<Await promise={artist} fallback={<TopSongsSkeleton />}>
+									{(page) => <ArtistTopSongs items={page.items} artistId={artistId} />}
+								</Await>
+							)}
+						</div>
+					)}
 					{top && <MediaShelf title={m.pages.search.fromThis(kindOf(top), entityKind(top, m))} items={from} />}
 					{artistId && artist && (
-						<Await promise={artist} fallback={<Skeleton className="h-64 w-full rounded-xl" />}>
+						<Await
+							promise={artist}
+							fallback={
+								<>
+									<ShelfSkeleton />
+									<ShelfSkeleton />
+								</>
+							}
+						>
 							{(page) => <ArtistSections items={page.items} artistId={artistId} ranked={items} />}
 						</Await>
 					)}
@@ -202,7 +264,7 @@ function artistContext(items: MusicEntity[], artistId: string, m: Messages): Que
  */
 function ArtistTopSongs({ items, artistId }: { items: MusicEntity[]; artistId: string }) {
 	const m = useMessages();
-	const tracks = toTracks(items).slice(0, 5);
+	const tracks = toTracks(items).slice(0, TOP_SONGS);
 	if (!tracks.length) return null;
 
 	return (
@@ -319,7 +381,7 @@ function TopResult({
 			{isArtist(item) && details && (
 				// Two lines are held open from the first paint, so the bio does not shove the
 				// block down the column when the artist page lands a round-trip later.
-				<span className="block min-h-10 pt-1">
+				<span className="block min-h-11 pt-1">
 					<Await promise={details} fallback={<span aria-hidden />}>
 						{(page) => (
 							<span className="text-muted-foreground line-clamp-2 text-sm">
