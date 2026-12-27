@@ -347,8 +347,19 @@ let identity: Identity = {};
  * cookies here and not in the partition, so nothing looks signed in until an account is chosen and has
  * passed the checks. Without `cookies` the choice is a switch, over a session that stays linked.
  */
-type PendingChoice = { cookies?: ImportedCookie[]; link: LinkedAccount; accounts: (Channel & { id: string })[] };
+type PendingChoice = {
+	offer: string;
+	cookies?: ImportedCookie[];
+	link: LinkedAccount;
+	accounts: (Channel & { id: string })[];
+};
 let pendingChoice: PendingChoice | undefined;
+/** A sign-in that has its cookies, while it is being checked, and the choice it was picked from if any. */
+let linking: { link: LinkedAccount; offer?: string } | undefined;
+/** The removal of a sign-in that was dropped. The next one waits for it, or its end would land on that one. */
+let ending: Promise<void> | undefined;
+/** Set when that removal failed, so the cookies it left in the partition speak for nobody. */
+let discarded = false;
 /**
  * The account on screen, as the renderer knows it: a token that says nothing, minted again whenever the
  * channel, the session or the account behind it changes. Two accounts can share a display name.
@@ -402,10 +413,26 @@ function noteLogin(cookies: ImportedCookie[]) {
 	void pushAuthState();
 }
 
+async function emptyPartition() {
+	try {
+		await session.fromPartition(authPartition).clearStorageData();
+		discarded = false;
+	} catch (error) {
+		discarded = true;
+		// The next read of the session tries again.
+		refreshedAt = 0;
+		throw error;
+	}
+}
+
 async function writeCookies(cookies: ImportedCookie[]) {
 	const authSession = session.fromPartition(authPartition);
+	const epoch = sessionEpoch;
 	await authSession.clearStorageData({ storages: ["cookies"] });
+	discarded = false;
 	for (const cookie of cookies) {
+		// A sign-out clears the partition once, so nothing may be added to it afterwards.
+		if (epoch !== sessionEpoch) return;
 		await authSession.cookies
 			.set({
 				url: `https://${cookie.domain.replace(/^\./, "")}${cookie.path}`,
@@ -433,7 +460,7 @@ async function clearSession() {
 	// started while the partition was being cleared (a link read before it was removed) skips it too.
 	sessionEpoch += 1;
 	await refreshInFlight?.catch(() => undefined);
-	await session.fromPartition(authPartition).clearStorageData();
+	await emptyPartition();
 	await rm(linkPath(), { force: true });
 	sessionEpoch += 1;
 	refreshedAt = Date.now();
@@ -446,6 +473,33 @@ async function clearSession() {
 /** Refuses to go on with a sign-in or a switch once a sign-out, or another session, has the last word. */
 function assertOpen(epoch: number) {
 	if (epoch !== sessionEpoch) throw new Error("That sign-in is no longer open. Please start again.");
+}
+
+/**
+ * `clearSession` for a sign-in that goes on after it, from the epoch it ran under to the one it goes on
+ * under. A clear moves the epoch twice, and any more is a sign-out that overlapped it.
+ */
+async function restartSession(epoch: number) {
+	assertOpen(epoch);
+	await clearSession();
+	assertOpen(epoch + 2);
+	return epoch + 2;
+}
+
+/** Records the session, unless a sign-out during the write removed the link that the write put back. */
+async function writeLink(link: LinkedAccount) {
+	const epoch = sessionEpoch;
+	const written = JSON.stringify(link);
+	await writeFile(linkPath(), written, { mode: 0o600 });
+	if (epoch === sessionEpoch) return;
+	// Only its own: another sign-in can have been linked since.
+	if ((await readFile(linkPath(), "utf8").catch(() => "")) === written) await rm(linkPath(), { force: true });
+	assertOpen(epoch);
+}
+
+async function pullExtension(link: Extract<LinkedAccount, { source: "extension" }>) {
+	const { result: secret } = await safeStorage.decryptStringAsync(Buffer.from(link.pairingKey, "base64"));
+	return nativeHost.pull(link.installId, secret);
 }
 
 /**
@@ -509,8 +563,7 @@ async function refreshLinkedCookies() {
 		const gone = !connected && Date.now() - lastExtensionSeenAt > EXTENSION_GRACE_MS;
 		try {
 			if (!connected) throw new Error(gone ? "Extension unseen past grace period" : "Extension not connected");
-			const { result: secret } = await safeStorage.decryptStringAsync(Buffer.from(link.pairingKey, "base64"));
-			const cookies = await nativeHost.pull(link.installId, secret);
+			const cookies = await pullExtension(link);
 			lastExtensionSeenAt = Date.now();
 			await write(cookies);
 			extensionPulled = true;
@@ -539,6 +592,7 @@ async function refreshLinkedCookies() {
 
 async function cookieHeader() {
 	await refreshLinkedCookies().catch(() => undefined);
+	if (discarded) return "";
 	const cookies = await session.fromPartition(authPartition).cookies.get({ domain: ".youtube.com" });
 	return headerOf(cookies);
 }
@@ -619,14 +673,15 @@ async function authState(
  * channel and not to its neighbours, so the others stay on offer.
  */
 async function linkSession(cookies: ImportedCookie[], link: LinkedAccount, choice?: PendingChoice): Promise<AuthState> {
-	const authSession = session.fromPartition(authPartition);
-	// `clearSession` moves the epoch twice, and any more is a sign-out that overlapped it.
-	const epoch = sessionEpoch + 2;
-	await clearSession();
-	assertOpen(epoch);
-	await writeCookies(cookies);
-	lastLogin = loginOf(headerOf(cookies));
+	// Before anything is cleared, since another session can still be linked.
+	if (loginOf(headerOf(cookies)) === undefined) throw new Error("That profile is not signed in to YouTube");
+	const requested = (linking = { link, offer: choice?.offer });
+	let epoch = sessionEpoch;
 	try {
+		epoch = await restartSession(epoch);
+		await writeCookies(cookies);
+		assertOpen(epoch);
+		lastLogin = loginOf(headerOf(cookies));
 		identity = { authUser: link.authUser, pageId: link.pageId };
 		youtube = createAdapter();
 		// Nixie must not guess which account or channel a session holding several means: the first is only
@@ -639,7 +694,7 @@ async function linkSession(cookies: ImportedCookie[], link: LinkedAccount, choic
 			assertOpen(epoch);
 			if (accounts.length > 1) {
 				await logger.write("info", `session import: ${accounts.length} accounts to choose from`);
-				await clearSession();
+				epoch = await restartSession(epoch);
 				return offerAccounts({ cookies, link, accounts });
 			}
 			// The only one on offer is not always the default: the default can be the one YouTube disabled.
@@ -655,20 +710,31 @@ async function linkSession(cookies: ImportedCookie[], link: LinkedAccount, choic
 			throw new Error("That account has no YouTube Music Premium subscription, which Nixie requires");
 		}
 		if (state.status !== "authenticated") throw new Error("That profile is not signed in to YouTube");
-		await writeFile(linkPath(), JSON.stringify(link), { mode: 0o600 });
+		await writeLink(link);
 		return state;
 	} catch (error) {
-		if (epoch === sessionEpoch) {
-			await authSession.clearStorageData();
-			pendingChoice = choice;
-		}
+		// One that was dropped meanwhile says so, whatever else went wrong with it, and offers nothing again.
+		assertOpen(epoch);
+		await emptyPartition().catch((failed: unknown) => logger.failure("sign-in cleanup", failed, "warn"));
+		assertOpen(epoch);
+		pendingChoice = choice;
 		throw error;
+	} finally {
+		if (linking === requested) linking = undefined;
 	}
+}
+
+/** A sign-in takes over from one that was left at its accounts, whose browser has no more say in it. */
+async function beginSignIn() {
+	pendingChoice = undefined;
+	linking = undefined;
+	await ending;
+	return sessionEpoch;
 }
 
 async function importFromBrowser(account: unknown) {
 	validateBrowserAccount(account);
-	const epoch = sessionEpoch;
+	const epoch = await beginSignIn();
 	await logger.write(
 		"info",
 		`session import: browser ${Object.hasOwn(BROWSER_BUNDLE_IDS, account.browser) ? account.browser : "unknown"}`
@@ -680,11 +746,13 @@ async function importFromBrowser(account: unknown) {
 }
 
 /** Holds a choice open and answers the renderer's half of it: what to draw, and a token to pick by. */
-function offerAccounts(choice: Omit<PendingChoice, "accounts"> & { accounts: Channel[] }): AuthState {
+function offerAccounts(choice: Omit<PendingChoice, "offer" | "accounts"> & { accounts: Channel[] }): AuthState {
 	const accounts = choice.accounts.map((account) => ({ ...account, id: randomBytes(18).toString("base64url") }));
-	pendingChoice = { ...choice, accounts };
+	const offer = randomUUID();
+	pendingChoice = { ...choice, offer, accounts };
 	return {
 		status: "choose-account",
+		offer,
 		accounts: accounts.map(({ id, name, handle, owner, avatarUrl }) => ({ id, name, handle, owner, avatarUrl })),
 	};
 }
@@ -696,7 +764,50 @@ async function chooseAccount(id: unknown) {
 	const chosen = pending?.accounts.find((account) => account.id === id);
 	if (!pending || !chosen) throw new Error("That sign-in is no longer open. Please start again.");
 	const link = { ...pending.link, authUser: chosen.authUser, pageId: chosen.pageId };
-	return pending.cookies ? linkSession(pending.cookies, link, pending) : switchSession(link);
+	if (!pending.cookies) return switchSession(link);
+	const cookies = await currentCookies(pending.cookies, link);
+	return linkSession(cookies, link, { ...pending, cookies });
+}
+
+/**
+ * The cookies a sign-in goes on with once an account is picked, which can be long after they were read.
+ * An extension is asked again: signed in to someone else by now, the list on screen is not theirs. One
+ * that is not connected has said nothing, so what it gave stands.
+ */
+async function currentCookies(cookies: ImportedCookie[], link: LinkedAccount) {
+	if (link.source !== "extension") return cookies;
+	if (!nativeHost.connections().some((connection) => connection.installId === link.installId)) return cookies;
+	const epoch = sessionEpoch;
+	const current = await pullExtension(link).finally(() => assertOpen(epoch));
+	if (loginOf(headerOf(current)) !== loginOf(headerOf(cookies))) {
+		await endSignIn();
+		assertOpen(epoch);
+	}
+	return current;
+}
+
+/** Drops a sign-in that is not linked yet, with the accounts it offered, and has the renderer close it. */
+function endSignIn() {
+	const offer = linking ? linking.offer : pendingChoice?.offer;
+	// Before the removal, so nothing can be picked during it.
+	pendingChoice = undefined;
+	linking = undefined;
+	// Without an offer there is nothing on screen to close, and the sign-in's own answer says why it ended.
+	if (offer && mainWindow && !mainWindow.isDestroyed()) {
+		mainWindow.webContents.send("auth:state", { status: "signed-out", offer } satisfies AuthState);
+	}
+	ending = clearSession().catch((error: unknown) => logger.failure("sign-in cleanup", error, "warn"));
+	return ending;
+}
+
+/** One that only disconnected has not signed out, and is not among the sources. */
+const hasSignedOut = (sources: ExtensionSource[], installId: string) =>
+	sources.some((source) => source.installId === installId && !source.signedIn);
+
+/** Ends the sign-in in progress, or the choice it stopped at, once the browser it came from signs out. */
+function endSignInOf(sources: ExtensionSource[]) {
+	const link = linking?.link ?? (pendingChoice?.cookies && pendingChoice.link);
+	if (link?.source === "extension" && hasSignedOut(sources, link.installId)) void endSignIn();
 }
 
 let switching: Promise<AuthState> | undefined;
@@ -725,7 +836,7 @@ function switchAccount() {
  * Premium is refused with the linked one still playing.
  */
 async function switchSession(link: LinkedAccount): Promise<AuthState> {
-	let epoch = sessionEpoch;
+	const epoch = sessionEpoch;
 	const adapter = createAdapter(link);
 	// A probe that could not tell is asked once more, since a later one saying no would find the session
 	// this replaces already gone.
@@ -739,14 +850,9 @@ async function switchSession(link: LinkedAccount): Promise<AuthState> {
 	if (state.status !== "authenticated") throw new Error("That profile is not signed in to YouTube");
 	// Moved before the write, so no refresh or lookup that began under the old channel lands after it, and
 	// stamped so none starts while the link file is half written.
-	epoch = sessionEpoch += 1;
+	sessionEpoch += 1;
 	refreshedAt = Date.now();
-	await writeFile(linkPath(), JSON.stringify(link), { mode: 0o600 });
-	// A sign-out during the write removed the link, and the write put it back.
-	if (epoch !== sessionEpoch) {
-		await rm(linkPath(), { force: true });
-		assertOpen(epoch);
-	}
+	await writeLink(link);
 	identity = { authUser: link.authUser, pageId: link.pageId };
 	pendingChoice = undefined;
 	youtube = adapter;
@@ -768,13 +874,20 @@ async function importFromExtension(installId: unknown, pairingSecret: unknown) {
 	validatePairingSecret(pairingSecret);
 	const source = nativeHost.connections().find((connection) => connection.installId === installId);
 	if (!source) throw new Error("That browser is no longer connected");
-	const epoch = sessionEpoch;
+	const epoch = await beginSignIn();
 	// Before the pull: a platform that cannot hold the secret refuses here, without asking the browser
 	// for cookies that would only be thrown away.
 	await logger.write("info", "session import: extension");
 	const pairingKey = await protectPairingSecret(pairingSecret);
-	const cookies = await nativeHost.pull(installId, pairingSecret);
-	assertOpen(epoch);
+	// The answer can have been read before a sign-out that is announced ahead of it. Another session may
+	// still be linked at this point, so this one is only refused and nothing is cleared.
+	let signedOut = false;
+	const stop = nativeHost.onChange((sources) => (signedOut ||= hasSignedOut(sources, installId)));
+	const cookies = await nativeHost.pull(installId, pairingSecret).finally(() => {
+		stop();
+		if (signedOut) throw new Error("That profile is not signed in to YouTube");
+		assertOpen(epoch);
+	});
 	return linkSession(cookies, { source: "extension", installId, browser: source.browser, pairingKey });
 }
 
@@ -1555,6 +1668,7 @@ void app
 		// below is guarded and the renderer's own `auth.state()` on mount reads what the refresh left.
 		nativeHost.onChange((sources) => {
 			if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("auth:extension-sources", sources);
+			endSignInOf(sources);
 			void resumeExtensionSession(sources);
 		});
 		registerAppProtocol();

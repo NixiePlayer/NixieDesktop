@@ -1,5 +1,5 @@
 import { ChevronRight, Globe, LockOpen, Puzzle } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import markDev from "#/assets/logo-dev.png";
 import markProd from "#/assets/logo.png";
 import { useMessages } from "#/lib/i18n";
@@ -377,20 +377,47 @@ export function SignInView({
 		return window.nixie.auth.onExtensionSources(setSources);
 	}, []);
 
+	// The browser a sign-in came from signed out: the accounts it offered are no longer anyone's to pick. That
+	// can be said before the offer itself is handled here, so the one it named is kept.
+	const offered = useRef<string>(undefined);
+	const closed = useRef<string>(undefined);
+	useEffect(
+		() =>
+			window.nixie?.auth.onAuthState((next) => {
+				if (!next.offer) return;
+				closed.current = next.offer;
+				// Back has already left it.
+				if (offered.current !== next.offer) return;
+				offered.current = undefined;
+				setChoices(undefined);
+				setError(m.main.errors.signInClosed);
+			}),
+		[m]
+	);
+
 	const run = (work?: Promise<AuthState>) => {
 		if (!work) return setError(m.signin.onlyInApp);
 		setError("");
 		setBusy(true);
+		const from = offered.current;
 		void work
 			.then((state) => {
-				if (state.status === "choose-account") return setChoices(state.accounts);
+				if (state.status === "choose-account") {
+					if (state.offer && state.offer === closed.current) return setError(m.main.errors.signInClosed);
+					offered.current = state.offer;
+					return setChoices(state.accounts);
+				}
 				if (state.status !== "authenticated") return setError(m.signin.didNotSignIn);
 				onSignedIn(state);
 			})
 			// Electron wraps a handler's rejection in an English prefix naming the channel, which is not
 			// something to show a reader in any language: main already put the message in theirs.
 			.catch((reason: Error) =>
-				setError(reason.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, ""))
+				setError(
+					from && from === closed.current
+						? m.main.errors.signInClosed
+						: reason.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, "")
+				)
 			)
 			.finally(() => setBusy(false));
 	};
@@ -446,6 +473,7 @@ export function SignInView({
 									className="self-start"
 									onClick={() => {
 										if (switching) return onCancel();
+										offered.current = undefined;
 										setError("");
 										setChoices(undefined);
 									}}

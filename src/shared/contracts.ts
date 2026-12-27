@@ -274,6 +274,11 @@ export interface AuthState {
 	 * than one Google account or channel, and the reader picks one of `accounts` before anything is linked.
 	 */
 	status: "signed-out" | "signing-in" | "authenticated" | "expired" | "unentitled" | "data-refused" | "choose-account";
+	/**
+	 * Names a sign-in's `choose-account`. A pushed `signed-out` that carries it closes that one: its browser
+	 * signed out, or changed accounts, before anything was linked. It can arrive before the choice itself.
+	 */
+	offer?: string;
 	/** Which account an `authenticated` session is, as a token that only ever compares equal to itself. */
 	account?: string;
 	accountName?: string;

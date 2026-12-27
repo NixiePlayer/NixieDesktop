@@ -120,7 +120,7 @@ function RootComponent() {
 						// `choose-account` reaches this level only from the account menu. A sign-in asks within its own view.
 						<SignInView
 							// A chooser whose session ended is a sign-in, with none of the accounts it offered.
-							key={auth.status}
+							key={auth.status === "choose-account" ? "switch" : "sign-in"}
 							switching={auth.status === "choose-account" ? auth.accounts : undefined}
 							onSignedIn={changeAuth}
 							onCancel={() => {
