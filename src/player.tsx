@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { createAudioEngine, type AudioEngine, type EngineState } from "#/lib/audio-engine";
+import { coverImage, heldCover } from "#/lib/cover-image";
 import { artistNames } from "#/shared/entities";
 
 export type PlayerContextValue = AudioEngine;
@@ -44,7 +45,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 		navigator.mediaSession.setActionHandler("previoustrack", () => engine.previous(true));
 	}, [engine]);
 
-	return <PlayerContext.Provider value={engine}>{children}</PlayerContext.Provider>;
+	return (
+		<PlayerContext.Provider value={engine}>
+			<SystemIntegration />
+			{children}
+		</PlayerContext.Provider>
+	);
 }
 
 /** Stable engine reference. Consuming it alone never causes a re-render. */
@@ -68,30 +74,14 @@ export function usePlaybackPosition(): number {
 	return useSyncExternalStore(engine.subscribePosition, engine.getPosition);
 }
 
+/** How long a new track's Now Playing entry waits for its cover before it goes out without it. */
+const COVER_WAIT_MS = 250;
+
 /**
- * Chromium downloads Now Playing artwork itself rather than reusing the page's copy, and it does not
- * resolve the `nixie:` scheme, so the cover goes over as a data URL. The size is measured rather than
- * claimed: an entry stating none scores as sizeless and can lose the selection to nothing at all.
+ * Keeps the macOS Now Playing widget in step with the app. Mounted with the player and not with the shell,
+ * since playback and its media keys go on under the account chooser.
  */
-async function artworkImage(url: string): Promise<MediaImage> {
-	const blob = await (await fetch(url)).blob();
-	const bitmap = await createImageBitmap(blob);
-	const sizes = `${bitmap.width}x${bitmap.height}`;
-	bitmap.close();
-	const src = await new Promise<string>((resolve, reject) => {
-		const reader = new FileReader();
-		reader.addEventListener("load", () => resolve(reader.result as string), { once: true });
-		reader.addEventListener("error", () => reject(reader.error), { once: true });
-		reader.readAsDataURL(blob);
-	});
-	return { src, sizes, type: blob.type };
-}
-
-/** The last cover fetched, so replaying the write on a status change costs no round trip. */
-let lastArtwork: { url: string; image: MediaImage } | undefined;
-
-/** Keeps the macOS Now Playing widget in step with the app. */
-export function useSystemIntegration() {
+function SystemIntegration() {
 	const { playback } = usePlayback();
 	const track = playback.currentTrack;
 	// Chromium builds the Now Playing entry when a deck actually starts playing, and a write that
@@ -99,6 +89,16 @@ export function useSystemIntegration() {
 	// of the song. `currentTrack` is set while the track is still resolving, and a resume or a
 	// restored session never changes it at all, so the write is replayed once playback is live.
 	const playing = playback.status === "playing";
+
+	// Read ahead, so an advance writes the title and the cover together.
+	const nextCover = playback.queue[playback.queueIndex + 1]?.artworkUrl;
+
+	useEffect(() => {
+		if (!playing || !nextCover || heldCover(nextCover)) return;
+		const gone = new AbortController();
+		void coverImage(nextCover, gone.signal);
+		return () => gone.abort();
+	}, [playing, nextCover]);
 
 	useEffect(() => {
 		if (!("mediaSession" in navigator) || !track) return;
@@ -110,21 +110,30 @@ export function useSystemIntegration() {
 				artwork,
 			});
 		};
-		const url = track.artworkUrl;
-		const cached = url && lastArtwork?.url === url ? lastArtwork.image : undefined;
-		// The text is written first so the widget names the track on the same tick it starts, and the
-		// cover replaces it whenever the fetch lands. A failed one costs the artwork, never the metadata.
-		write(cached ? [cached] : []);
-		if (!url || cached) return;
-		let live = true;
-		void artworkImage(url)
-			.then((image) => {
-				lastArtwork = { url, image };
-				if (live) write([image]);
-			})
-			.catch(() => undefined);
+		const cached = heldCover(track.artworkUrl);
+		if (cached) return write([cached]);
+		// Written once with its cover when that lands quickly. A slow one is stood in for by the app's own
+		// mark: a write without a cover leaves the previous song's in the macOS entry.
+		const gone = new AbortController();
+		let landed = false;
+		const standIn = setTimeout(
+			() =>
+				void coverImage(undefined, gone.signal).then((mark) => {
+					if (!landed && !gone.signal.aborted) write(mark ? [mark] : []);
+				}),
+			COVER_WAIT_MS
+		);
+		void coverImage(track.artworkUrl, gone.signal).then((image) => {
+			if (gone.signal.aborted) return;
+			landed = true;
+			clearTimeout(standIn);
+			write(image ? [image] : []);
+		});
 		return () => {
-			live = false;
+			clearTimeout(standIn);
+			gone.abort();
 		};
 	}, [track, playing]);
+
+	return null;
 }

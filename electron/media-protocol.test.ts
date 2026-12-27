@@ -36,6 +36,15 @@ describe("artwork", () => {
 			expect(response.status, url).toBe(404);
 		}
 	});
+
+	it("lets a cover be kept, and never a refusal", async () => {
+		const id = artworkId("https://i.ytimg.com/cover.jpg");
+		const ask = async () =>
+			(await new SecureResourceRegistry().handleArtwork(new Request("nixie://app/"), id)).headers.get("cache-control");
+		expect(await ask()).toContain("max-age");
+		vi.mocked(net.fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+		expect(await ask()).toBe("no-store");
+	});
 });
 
 describe("remote media", () => {

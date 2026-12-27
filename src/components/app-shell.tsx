@@ -40,7 +40,7 @@ import { isMac } from "#/lib/platform";
 import { swipeAbortDuration, swipeOffset, type SwipeHint, useHistoryEdges, useSwipeNavigation } from "#/lib/swipe-nav";
 import { useUpdateState } from "#/lib/updates";
 import { cn } from "#/lib/utils";
-import { usePlayback, usePlayer, useSystemIntegration } from "#/player";
+import { usePlayback, usePlayer } from "#/player";
 import type { AuthState, MusicEntity, Track } from "#/shared/contracts";
 import {
 	autoPlaylist,
@@ -117,7 +117,6 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 	const engine = usePlayer();
 	const router = useRouter();
 	const navigate = useNavigate();
-	useSystemIntegration();
 
 	useEffect(() => {
 		if (!squeezed) endSqueeze();

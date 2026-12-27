@@ -169,7 +169,8 @@ export class SecureResourceRegistry {
 		return new Response(load.body(upstream), {
 			status: upstream.status,
 			headers: {
-				"cache-control": "private, max-age=86400",
+				// A refusal is about this moment and not about the image, so the next request has to ask again.
+				"cache-control": upstream.ok ? "private, max-age=86400" : "no-store",
 				"content-type": upstream.headers.get("content-type") ?? "image/jpeg",
 			},
 		});
