@@ -9,6 +9,7 @@ import {
 	Link2,
 	LogOut,
 	PanelLeft,
+	PanelLeftOpen,
 	Pin,
 	Play,
 	Search,
@@ -20,6 +21,20 @@ import { heldSuggestions, queryMusic, rememberSearch } from "#/lib/api";
 import { useMessages } from "#/lib/i18n";
 import { usePlaylists } from "#/lib/library";
 import { type MusicLink, musicLink } from "#/lib/music-link";
+import {
+	currentRail,
+	dragRail,
+	endSqueeze,
+	type Rail,
+	RAIL_DEFAULT,
+	RAIL_ICONS,
+	RAIL_LABELS_FROM,
+	setRail,
+	stepRail,
+	useRailMax,
+	useRailOpen,
+	useRailWidth,
+} from "#/lib/nav-rail";
 import { isMac } from "#/lib/platform";
 import { swipeAbortDuration, swipeOffset, type SwipeHint, useHistoryEdges, useSwipeNavigation } from "#/lib/swipe-nav";
 import { useUpdateState } from "#/lib/updates";
@@ -67,16 +82,19 @@ const navigation = [
 /**
  * The rail's labels are the only width in the shell worth taking back. The Now panel is anchored to
  * the same edge the page column ends at, so floating it over the page frees nothing a reader can
- * see: it only lets what they were reading hide underneath. The labels cost 160px that is genuinely
- * returned, and only while the panel is open, since a small window on its own has room for both.
+ * see: it only lets what they were reading hide underneath. The labels give back real width, and are
+ * only asked for it while the panel is open. The window's own minimum is wider than this, so it is
+ * reached by zooming the page in.
  *
  * Collapsing the rail is a step *up* in page width, so the number is chosen to keep that step from
  * landing across one of `/settings`' own container breakpoints, which would un-stack a row or bring
- * a label back as the window gets smaller. The page column is `width - 448 - 48` once the rail is
- * icons, and the narrower of those breakpoints is 512, so anything from 1008px up reverses; 960
- * leaves the step ending at 464 rather than a few pixels short of the edge.
+ * a label back as the window gets smaller. The step ends at `width - 448 - 48` however wide the rail
+ * was, since the icons are always 64px, and the narrower of those breakpoints is 512, so anything
+ * from 1008px up reverses; 960 leaves it ending at 464 rather than a few pixels short of the edge. It
+ * starts at 348 or more, since `railMax` holds a wide rail to its minimum by the time the window is
+ * this narrow.
  */
-const RAIL_LABELS = "(width >= 960px)";
+const RAIL_LABELS = `(width >= ${RAIL_LABELS_FROM}px)`;
 
 function useRailLabels() {
 	const [wide, setWide] = useState(() => window.matchMedia(RAIL_LABELS).matches);
@@ -90,15 +108,19 @@ function useRailLabels() {
 }
 
 export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (auth: AuthState) => void }) {
-	const [navOpen, setNavOpen] = useState(true);
 	const [panel, setPanel] = useState<PanelTab | undefined>();
 	const searchRef = useRef<HTMLInputElement>(null);
-	const wide = useRailLabels();
+	const squeezed = !useRailLabels() && panel !== undefined;
+	const navOpen = useRailOpen(squeezed);
 	const swipe = useSwipeNavigation();
 	const engine = usePlayer();
 	const router = useRouter();
 	const navigate = useNavigate();
 	useSystemIntegration();
+
+	useEffect(() => {
+		if (!squeezed) endSqueeze();
+	}, [squeezed]);
 
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
@@ -156,10 +178,13 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 			<TopBar
 				auth={auth}
 				onAuthChange={onAuthChange}
-				onToggleNav={() => setNavOpen((open) => !open)}
+				navOpen={navOpen}
+				onToggleNav={() => setRail({ ...currentRail(squeezed), open: !navOpen }, squeezed)}
 				searchRef={searchRef}
 			/>
-			<NavRail open={navOpen && (wide || !panel)} />
+			<NavRail squeezed={squeezed} panelOpen={panel !== undefined}>
+				<RailItems open={navOpen} />
+			</NavRail>
 			{/* Clip the swipe arrow to the page column, excluding the rail and Now panel. */}
 			<div className="relative min-h-0">
 				<main className="h-full">
@@ -227,11 +252,13 @@ function SwipeArrow({ hint }: { hint: SwipeHint | undefined }) {
 function TopBar({
 	auth,
 	onAuthChange,
+	navOpen,
 	onToggleNav,
 	searchRef,
 }: {
 	auth: AuthState;
 	onAuthChange: (auth: AuthState) => void;
+	navOpen: boolean;
 	onToggleNav: () => void;
 	searchRef: React.RefObject<HTMLInputElement | null>;
 }) {
@@ -245,8 +272,17 @@ function TopBar({
 			    cannot be measured from here and the padding is fixed. Windows and Linux draw the controls
 			    into the page, and window-controls-inset clears them from whichever edge they sit on. */}
 			<div className="mac:pl-20 flex flex-1 items-center gap-1">
-				<Button variant="ghost" size="icon-sm" aria-label={m.shell.toggleNavigation} onClick={onToggleNav}>
-					<PanelLeft />
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					// The ghost button paints an expanded trigger as pressed, which is a menu's look and not a rail's.
+					className="not-hover:aria-expanded:bg-transparent"
+					aria-label={m.shell.toggleNavigation}
+					aria-expanded={navOpen}
+					aria-controls="navigation-rail"
+					onClick={onToggleNav}
+				>
+					{navOpen ? <PanelLeft /> : <PanelLeftOpen />}
 				</Button>
 				<Button
 					variant="ghost"
@@ -339,7 +375,75 @@ function AccountMenu({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (a
 	);
 }
 
-function NavRail({ open }: { open: boolean }) {
+/** The rail's frame. The rows are its children so that a drag, which redraws this per pixel, skips them. */
+function NavRail({
+	squeezed,
+	panelOpen,
+	children,
+}: {
+	squeezed: boolean;
+	panelOpen: boolean;
+	children: React.ReactNode;
+}) {
+	const open = useRailOpen(squeezed);
+	const width = useRailWidth(squeezed);
+	const max = useRailMax(panelOpen);
+	const m = useMessages();
+	const railRef = useRef<HTMLElement>(null);
+	const [drag, setDrag] = useState<{ from: Rail; offset: number }>();
+
+	return (
+		<nav
+			ref={railRef}
+			id="navigation-rail"
+			className={cn("border-border bg-sidebar relative flex border-r", !drag && "transition-[width]")}
+			// The window's limit is a maximum rather than part of the width, so a resize meets it at once
+			// and only the width itself animates.
+			style={{ width: open ? width : RAIL_ICONS, maxWidth: max }}
+		>
+			{children}
+			<div
+				role="separator"
+				aria-orientation="vertical"
+				aria-label={m.shell.resizeNavigation}
+				aria-controls="navigation-rail"
+				aria-valuemin={RAIL_ICONS}
+				aria-valuemax={max}
+				aria-valuenow={open ? Math.min(width, max) : RAIL_ICONS}
+				tabIndex={0}
+				className={cn(
+					"hover:after:bg-foreground/15 focus-visible:after:bg-foreground/15 absolute inset-y-0 -right-[5px] z-30 w-[9px] cursor-col-resize touch-none select-none after:absolute after:inset-y-0 after:left-[3px] after:w-[3px] after:transition-colors",
+					// Covers the window, so the cursor holds and nothing under the pointer reacts to the drag.
+					drag && "after:bg-foreground/15 before:fixed before:inset-0"
+				)}
+				onPointerDown={(event) => {
+					if (event.button !== 0 || !railRef.current) return;
+					event.currentTarget.setPointerCapture(event.pointerId);
+					// Measured, since the rail may still be moving from a toggle.
+					const border = railRef.current.getBoundingClientRect().right;
+					setDrag({ from: currentRail(squeezed), offset: event.clientX - border });
+				}}
+				onPointerMove={(event) => {
+					if (!drag) return;
+					// A capture taken back before it took effect fires no `lostpointercapture`, and the cover
+					// would then stay over the window and swallow every click.
+					if (!event.currentTarget.hasPointerCapture(event.pointerId)) return setDrag(undefined);
+					setRail(dragRail(drag.from, event.clientX - drag.offset, max), squeezed);
+				}}
+				onLostPointerCapture={() => setDrag(undefined)}
+				onDoubleClick={() => setRail({ open: true, width: RAIL_DEFAULT }, squeezed)}
+				onKeyDown={(event) => {
+					if (event.metaKey || event.ctrlKey || event.altKey) return;
+					if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+					event.preventDefault();
+					setRail(stepRail(currentRail(squeezed), event.key === "ArrowRight" ? 1 : -1, max), squeezed);
+				}}
+			/>
+		</nav>
+	);
+}
+
+function RailItems({ open }: { open: boolean }) {
 	// The same list the "Save to playlist" submenu offers, so a playlist created, renamed or deleted
 	// anywhere shows here without either side knowing about the other.
 	const playlists = usePlaylists();
@@ -349,65 +453,65 @@ function NavRail({ open }: { open: boolean }) {
 	const itemClass =
 		"flex h-10 items-center gap-4 rounded-lg px-3 text-sm transition-colors hover:bg-accent data-[status=active]:bg-accent data-[status=active]:font-medium";
 
+	// A long list has to scroll, not squeeze every row in the column to fit the window.
 	return (
-		<nav className={cn("flex border-r border-border bg-sidebar transition-[width]", open ? "w-56" : "w-16")}>
-			{/* A long list has to scroll, not squeeze every row in the column to fit the window. */}
-			<OverlayScroll className="min-w-0 flex-1" viewportClassName="flex flex-col gap-1 p-2 *:shrink-0">
-				{navigation.map((item) => (
-					<Link key={item.to} to={item.to} className={itemClass} title={open ? undefined : m.shell[item.label]}>
-						<item.icon className="size-5 shrink-0" />
-						{open && <span className="truncate">{m.shell[item.label]}</span>}
-					</Link>
-				))}
+		<OverlayScroll className="min-w-0 flex-1" viewportClassName="flex flex-col gap-1 p-2 *:shrink-0">
+			{navigation.map((item) => (
+				<Link key={item.to} to={item.to} className={itemClass} title={open ? undefined : m.shell[item.label]}>
+					<item.icon className="size-5 shrink-0" />
+					{open && <span className="truncate">{m.shell[item.label]}</span>}
+				</Link>
+			))}
 
-				<hr className="border-border my-2" />
+			<hr className="border-border my-2" />
 
-				<div className={cn("flex items-center gap-1", !open && "justify-center")}>
-					{open && <span className="text-muted-foreground flex-1 px-3 text-xs font-medium">{m.common.playlists}</span>}
-					<NewPlaylistDialog />
-				</div>
+			<div className={cn("flex items-center gap-1", !open && "justify-center")}>
+				{open && (
+					<span className="text-muted-foreground min-w-0 flex-1 truncate px-3 text-xs font-medium">
+						{m.common.playlists}
+					</span>
+				)}
+				<NewPlaylistDialog />
+			</div>
 
-				{open &&
-					playlists.map((playlist) => (
-						<EntityContextMenu
-							key={playlist.id}
-							item={playlist}
-							render={
-								<Link
-									to="/playlist/$id"
-									params={{ id: playlist.id }}
-									search={{ find: undefined }}
-									className={cn(itemClass, "h-12 gap-3")}
-								/>
-							}
-						>
-							<Artwork src={entityArtwork(playlist)} className="size-8 rounded-sm" />
-							<span className="flex min-w-0 flex-col">
-								<span className="truncate">{entityTitle(playlist, m)}</span>
-								{/* Whoever made it, or the label for the two nobody did. */}
-								<span className="text-muted-foreground flex items-center gap-1 text-xs font-normal">
-									{playlist.pinned && <Pin aria-label={m.shell.pinned} className="size-3 shrink-0 fill-current" />}
-									<span className="min-w-0 truncate">{playlist.author ?? autoPlaylist(playlist.id, m)?.author}</span>
-								</span>
+			{open &&
+				playlists.map((playlist) => (
+					<EntityContextMenu
+						key={playlist.id}
+						item={playlist}
+						render={
+							<Link
+								to="/playlist/$id"
+								params={{ id: playlist.id }}
+								search={{ find: undefined }}
+								className={cn(itemClass, "h-12 gap-3")}
+							/>
+						}
+					>
+						<Artwork src={entityArtwork(playlist)} className="size-8 rounded-sm" />
+						<span className="flex min-w-0 flex-col">
+							<span className="truncate">{entityTitle(playlist, m)}</span>
+							{/* Whoever made it, or the label for the two nobody did. */}
+							<span className="text-muted-foreground flex items-center gap-1 text-xs font-normal">
+								{playlist.pinned && <Pin aria-label={m.shell.pinned} className="size-3 shrink-0 fill-current" />}
+								<span className="min-w-0 truncate">{playlist.author ?? autoPlaylist(playlist.id, m)?.author}</span>
 							</span>
-							{/* Which row the queue came from, which is the queue's own context and not the track on it:
-						    the same song sits in several playlists, and a radio or an album can be playing a song
-						    this playlist also holds, so a track-id test would light the wrong row, or several. The
-						    context carries the id `/playlist/$id` was opened with, which is the id this row links
-						    with, so there is nothing to normalize between them. The margin is on the wrapper rather
-						    than on the bars, since `PlayingBars` takes no class and this is its only caller that
-						    needs one. */}
-							{playback.context?.type === "playlist" &&
-								playback.context.id === playlist.id &&
-								playback.currentTrack && (
-									<span className="ml-auto shrink-0 pl-2">
-										<PlayingBars paused={playback.status !== "playing"} />
-									</span>
-								)}
-						</EntityContextMenu>
-					))}
-			</OverlayScroll>
-		</nav>
+						</span>
+						{/* Which row the queue came from, which is the queue's own context and not the track on it:
+					    the same song sits in several playlists, and a radio or an album can be playing a song
+					    this playlist also holds, so a track-id test would light the wrong row, or several. The
+					    context carries the id `/playlist/$id` was opened with, which is the id this row links
+					    with, so there is nothing to normalize between them. The margin is on the wrapper rather
+					    than on the bars, since `PlayingBars` takes no class and this is its only caller that
+					    needs one. */}
+						{playback.context?.type === "playlist" && playback.context.id === playlist.id && playback.currentTrack && (
+							<span className="ml-auto shrink-0 pl-2">
+								<PlayingBars paused={playback.status !== "playing"} />
+							</span>
+						)}
+					</EntityContextMenu>
+				))}
+		</OverlayScroll>
 	);
 }
 

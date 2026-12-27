@@ -7,6 +7,7 @@ export const shell: typeof en = {
 	settings: "Impostazioni",
 	updateReady: "Aggiornamento pronto",
 	toggleNavigation: "Mostra o nascondi navigazione",
+	resizeNavigation: "Ridimensiona navigazione",
 	goBack: "Indietro",
 	goForward: "Avanti",
 	signedIn: "Accesso eseguito",

@@ -111,7 +111,7 @@ function SearchHeader() {
 /**
  * The card and the artist's top songs, drawn by the page and by its pending state alike. Under 896px
  * of column the songs wrap below the card: half of anything narrower is the artwork and a few
- * characters. The number clears the step the rail's labels make at 960px (a 304px column becomes 464px
+ * characters. The number clears the step the rail's labels make at 960px (a 348px column becomes 464px
  * as the window narrows), which would otherwise split the block as the window shrinks.
  *
  * Side by side, the card is centred against the songs, so the row is held at the height of five of

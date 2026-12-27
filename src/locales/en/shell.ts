@@ -6,6 +6,7 @@ export const shell = {
 	settings: "Settings",
 	updateReady: "Update ready",
 	toggleNavigation: "Toggle navigation",
+	resizeNavigation: "Resize navigation",
 	goBack: "Go back",
 	goForward: "Go forward",
 	signedIn: "Signed in",
