@@ -85,7 +85,7 @@
 	},
 	"build": {
 		"appId": "com.theedoran.nixiedesktop",
-		"productName": "Nixie",
+		"productName": "Nixie (Beta)",
 		"publish": {
 			"provider": "generic",
 			"url": "https://github.com/NixiePlayer/NixieDesktop/releases/latest/download"
@@ -120,6 +120,7 @@
 		"mac": {
 			"category": "public.app-category.music",
 			"icon": "build/icon.icns",
+			"artifactName": "Nixie-${version}-${arch}-mac.${ext}",
 			"hardenedRuntime": true,
 			"gatekeeperAssess": false,
 			"notarize": false,
@@ -141,11 +142,13 @@
 			]
 		},
 		"dmg": {
+			"artifactName": "Nixie-${version}-${arch}.${ext}",
 			"sign": true,
 			"writeUpdateInfo": false
 		},
 		"win": {
 			"icon": "build/icon.png",
+			"executableName": "Nixie",
 			"target": [
 				{
 					"target": "nsis",
@@ -156,11 +159,11 @@
 			]
 		},
 		"nsis": {
-			"artifactName": "${productName}-${version}-setup.${ext}",
+			"artifactName": "Nixie-${version}-setup.${ext}",
 			"oneClick": true,
 			"perMachine": false,
 			"createDesktopShortcut": true,
-			"shortcutName": "Nixie",
+			"shortcutName": "Nixie (Beta)",
 			"include": "build/installer.nsh"
 		},
 		"linux": {
@@ -182,7 +185,7 @@
 			]
 		},
 		"appImage": {
-			"artifactName": "${productName}-${version}-x64.${ext}"
+			"artifactName": "Nixie-${version}-x64.${ext}"
 		},
 		"toolsets": {
 			"appimage": "1.0.3"

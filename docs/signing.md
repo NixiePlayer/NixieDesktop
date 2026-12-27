@@ -69,7 +69,7 @@ image is then signed with the same identity, submitted to Apple in its own right
 is the file a reader double-clicks, and Gatekeeper judges it before the app inside it is ever
 reached. The DMGs are named `Nixie-<version>-intel.dmg` and
 `Nixie-<version>-applesilicon.dmg`, which `scripts/finish-dmgs.mjs` does after the build, since
-electron-builder itself names the Intel one after no architecture at all. That same hook is what
+electron-builder itself only knows them as `x64` and `arm64`. That same hook is what
 notarizes them, and it renames first so the file Apple mints a ticket for is the file that ships.
 The ZIPs beside them keep `arm64` in the name on purpose: that substring is how the updater tells
 the two apart. `release/` ends up holding exactly what a release publishes, those four plus the two
@@ -91,16 +91,16 @@ not stand in for.
 Then the app inside it:
 
 ```sh
-codesign -dv --verbose=4 release/mac-arm64/Nixie.app 2>&1 | grep -E "Authority|Runtime"
-spctl -a -vvv -t install release/mac-arm64/Nixie.app
-xcrun stapler validate release/mac-arm64/Nixie.app
+codesign -dv --verbose=4 "release/mac-arm64/Nixie (Beta).app" 2>&1 | grep -E "Authority|Runtime"
+spctl -a -vvv -t install "release/mac-arm64/Nixie (Beta).app"
+xcrun stapler validate "release/mac-arm64/Nixie (Beta).app"
 ```
 
 `spctl` must report `source=Notarized Developer ID` here too. `stapler validate` must report that
 the ticket is present, which is what lets a downloaded copy open on a Mac that is offline or behind
 a firewall. `release/mac-arm64` is the arm64 slice and `release/mac` the x64 one, and both ship, so
 run all six against each. Mounting the image with `hdiutil attach` and running the app checks
-against `/Volumes/Nixie <version>-arm64/Nixie.app` is the same thing done to the copy that
+against `/Volumes/Nixie (Beta) <version>-arm64/Nixie (Beta).app` is the same thing done to the copy that
 actually ships, and worth it once before a release.
 
 `pnpm dist` makes four submissions, an app and an image per architecture, and the two images go up

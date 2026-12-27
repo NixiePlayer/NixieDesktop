@@ -108,18 +108,21 @@ protocol.registerSchemesAsPrivileged([
 
 // A development window sits beside an installed one, so it says so in the app menu and the About
 // panel. The Dock label and the Cmd-Tab entry read the bundle instead, which is what
-// `scripts/dev-app-name.mjs` writes. The released app is just "Nixie": its own prerelease state is
-// on the icon, and nothing has to be renamed back at 1.0.
-const APP_NAME = process.env.VITE_DEV_SERVER_URL ? "Nixie (Dev)" : "Nixie";
+// `scripts/dev-app-name.mjs` writes, and `build.productName` for a packaged build.
+const APP_NAME = process.env.VITE_DEV_SERVER_URL ? "Nixie (Dev)" : "Nixie (Beta)";
+// What everything on disk is filed under, which never follows the name on screen. Electron reads the
+// app name while it starts and names the keychain entry behind `safeStorage` after it ("Nixie Safe
+// Storage"), so a released app that started as "Nixie (Beta)" could not decrypt what an earlier version
+// stored, and its data directory would be a new, empty one. `whenReady` puts the visible name in place
+// once Electron has read this one.
+const STORAGE_NAME = process.env.VITE_DEV_SERVER_URL ? "Nixie (Dev)" : "Nixie";
 
-// macOS reads the name once, while the first menu is built, so setting this after `whenReady` was too
-// late and the menu bar and About panel both still said "Electron".
-app.setName(APP_NAME);
+app.setName(STORAGE_NAME);
 // The data path carries the channel, so a development run holds its own linked account, settings,
 // playback state and cookies, and the two can be open at once: one profile directory shared between
 // two Chromium processes is two writers on the same cookie and Local Storage databases. It is set
 // rather than left to Electron so the packaged path stays `Nixie` whatever the bundle is called.
-app.setPath("userData", join(app.getPath("appData"), APP_NAME));
+app.setPath("userData", join(app.getPath("appData"), STORAGE_NAME));
 
 // Windows attributes a toast, a taskbar group and the media transport controls to this id, and draws
 // nothing at all when it does not match the Start Menu shortcut the installer writes, which carries the
@@ -1209,6 +1212,7 @@ async function createWindow() {
 	// colour fixed at one appearance is the flash the renderer's synchronous paint cannot reach.
 	const dark = darkAppearance();
 	mainWindow = new BrowserWindow({
+		title: APP_NAME,
 		width: saved?.width ?? 1440,
 		height: saved?.height ?? 900,
 		x: saved?.x,
@@ -1244,6 +1248,8 @@ async function createWindow() {
 			backgroundThrottling: false,
 		},
 	});
+	// The taskbar and Alt-Tab show the window's title, and the page's own `<title>` would replace it.
+	mainWindow.on("page-title-updated", (event) => event.preventDefault());
 	// Everything is refused but putting a share link on the clipboard, which is the one thing the
 	// renderer asks the platform for and only ever after the click that asked for it. Reading the
 	// clipboard is a separate permission and stays refused.
@@ -1336,6 +1342,9 @@ async function createWindow() {
 void app
 	.whenReady()
 	.then(async () => {
+		// The menu roles (About, Hide, Quit) and Linux notifications read the name from here on. See
+		// `STORAGE_NAME` for why it cannot be set any earlier.
+		app.setName(APP_NAME);
 		// Packaged builds get `build/icon.icns` from electron-builder, but development runs the stock
 		// Electron binary, which brings its own dock icon along. It gets the blue mark rather than the
 		// red one, so a development window is never mistaken for the installed app beside it.

@@ -63,7 +63,7 @@ jobs:
       # so the feed cannot go on offering a build to a Mac it no longer runs on.
       - name: State the minimum macOS in the update feed
         run: |
-          for app in release/mac/Nixie.app release/mac-arm64/Nixie.app; do
+          for app in "release/mac/Nixie (Beta).app" "release/mac-arm64/Nixie (Beta).app"; do
             test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "13.0"
           done
           printf 'minimumSystemVersion: 22.0.0\n' >> release/latest-mac.yml
@@ -157,10 +157,10 @@ jobs:
           Nixie-${VERSION}-arm64-mac.zip
           Nixie-${VERSION}-arm64-mac.zip.blockmap
           Nixie-${VERSION}-intel.dmg
-          Nixie-${VERSION}-mac.zip
-          Nixie-${VERSION}-mac.zip.blockmap
           Nixie-${VERSION}-setup.exe
           Nixie-${VERSION}-setup.exe.blockmap
+          Nixie-${VERSION}-x64-mac.zip
+          Nixie-${VERSION}-x64-mac.zip.blockmap
           Nixie-${VERSION}-x64.AppImage
           latest-linux.yml
           latest-mac.yml
