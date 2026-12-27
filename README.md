@@ -301,7 +301,7 @@ A few things happen on the way there that are worth knowing about, because they 
 strange if you meet them by surprise:
 
 - On macOS, `pnpm install` runs `scripts/dev-app-name.mjs`. It renames the bundled Electron app to
-  `Nixie.app`, sets its display name to "Nixie (Dev)", paints its icon blue, and then
+  `Nixie (Dev).app`, sets its display name to match, paints its icon blue, and then
   re-signs it ad hoc. That last step matters: editing an Electron bundle's `Info.plist`
   breaks the signature it ships with, and macOS silently refuses notifications from an app
   whose signature does not validate. The same script runs again on every `pnpm dev`, since

@@ -10,18 +10,20 @@ import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
 const dist = join(root, "node_modules", "electron", "dist");
-const from = join(dist, "Electron.app");
-const to = join(dist, "Nixie.app");
+const to = join(dist, "Nixie (Dev).app");
+// `Nixie.app` is what this script called the bundle before, so an existing checkout is renamed too.
+const from = ["Electron.app", "Nixie.app"].map((name) => join(dist, name)).find((path) => existsSync(path));
 
-if (process.platform !== "darwin" || (!existsSync(from) && !existsSync(to))) process.exit(0);
+if (process.platform !== "darwin" || (!from && !existsSync(to))) process.exit(0);
 
-if (existsSync(from)) renameSync(from, to);
+if (from) renameSync(from, to);
 // The executable inside keeps its own name, so only the bundle path moves.
-writeFileSync(join(root, "node_modules", "electron", "path.txt"), "Nixie.app/Contents/MacOS/Electron");
+writeFileSync(join(root, "node_modules", "electron", "path.txt"), "Nixie (Dev).app/Contents/MacOS/Electron");
 
 const plist = join(to, "Contents", "Info.plist");
-// The bundle path stays `Nixie.app` because `path.txt` above points at it, but the two name keys
-// carry the channel, so a development window is never mistaken for the installed app beside it.
+// The file name and the two name keys all carry the channel, so a development window is never mistaken
+// for the installed app beside it. They have to agree: macOS ignores `CFBundleDisplayName` when it
+// differs from the bundle's file name, and the Dock then shows the file name instead.
 for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
 	execFileSync("plutil", ["-replace", key, "-string", "Nixie (Dev)", plist]);
 }
