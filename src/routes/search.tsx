@@ -364,11 +364,15 @@ function TopResult({
 	const info = (
 		<div className="flex min-w-0 flex-col gap-1 text-left">
 			<span className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{entityKind(item, m)}</span>
-			<span className="truncate text-4xl font-bold tracking-tight group-hover/open:underline">{title}</span>
+			<span className="line-clamp-4 text-2xl font-bold tracking-tight text-balance wrap-break-word group-hover/open:underline @min-[13rem]:text-3xl @3xs:text-4xl">
+				{title}
+			</span>
 			{/* A byline names people and reads at full weight. An artist's line is a count, which is
 			    muted here for the same reason the meta line under it is. */}
 			{subtitle && (
-				<span className={cn("truncate text-sm font-medium", isArtist(item) && "text-muted-foreground")}>
+				<span
+					className={cn("line-clamp-2 text-sm font-medium wrap-break-word", isArtist(item) && "text-muted-foreground")}
+				>
 					{subtitle}
 				</span>
 			)}
@@ -394,15 +398,17 @@ function TopResult({
 		</div>
 	);
 
+	// A container of its own: the title is sized by the room beside the cover, which is narrower in half
+	// of a wide column than in the whole of a middling one.
 	const linkClass =
-		"group/open focus-visible:ring-ring/50 flex min-w-0 flex-1 items-center self-stretch rounded-xl focus-visible:ring-3 focus-visible:outline-none";
+		"group/open focus-visible:ring-ring/50 @container flex min-w-0 flex-1 items-center self-stretch rounded-xl focus-visible:ring-3 focus-visible:outline-none";
 	const linkedInfo = track ? (
 		releaseId ? (
 			<Link to="/album/$id" params={{ id: releaseId }} search={{ track: track.id }} className={linkClass}>
 				{info}
 			</Link>
 		) : (
-			info
+			<div className="@container min-w-0 flex-1">{info}</div>
 		)
 	) : (
 		<Link to={entityRoute(item)} params={{ id: item.id }} className={linkClass}>
