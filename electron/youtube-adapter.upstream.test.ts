@@ -316,3 +316,203 @@ describe("speaking as a brand channel", () => {
 		expect(await adapterFor({ pageId: SECOND_BRAND }).account()).toBeUndefined();
 	});
 });
+
+/** One tile of a library grid. A playlist's cover is square and a video list's is a still. */
+const tile = (id: string, title: string, cover: [number, number] = [226, 226]) => ({
+	musicTwoRowItemRenderer: {
+		thumbnailRenderer: {
+			musicThumbnailRenderer: {
+				thumbnail: {
+					thumbnails: [{ url: `https://yt3.googleusercontent.com/${id}`, width: cover[0], height: cover[1] }],
+				},
+			},
+		},
+		aspectRatio: "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+		title: {
+			runs: [
+				{
+					text: title,
+					navigationEndpoint: {
+						browseEndpoint: {
+							browseId: id,
+							browseEndpointContextSupportedConfigs: {
+								browseEndpointContextMusicConfig: { pageType: "MUSIC_PAGE_TYPE_PLAYLIST" },
+							},
+						},
+					},
+				},
+			],
+		},
+		subtitle: { runs: [{ text: "Someone" }, { text: " • " }, { text: "12 songs" }] },
+		navigationEndpoint: {
+			browseEndpoint: {
+				browseId: id,
+				browseEndpointContextSupportedConfigs: {
+					browseEndpointContextMusicConfig: { pageType: "MUSIC_PAGE_TYPE_PLAYLIST" },
+				},
+			},
+		},
+	},
+});
+
+/** The first tile of the playlists page: a button, with nothing to browse to. */
+const newPlaylistTile = {
+	musicTwoRowItemRenderer: {
+		thumbnailRenderer: {
+			musicThumbnailRenderer: {
+				thumbnail: { thumbnails: [{ url: "https://www.gstatic.com/new.png", width: 226, height: 226 }] },
+			},
+		},
+		title: { runs: [{ text: "New playlist" }] },
+		navigationEndpoint: { createPlaylistEndpoint: { hack: true } },
+	},
+};
+
+const nextPage = (token?: string) =>
+	token ? { continuations: [{ nextContinuationData: { continuation: token, clickTrackingParams: "tracking" } }] } : {};
+
+/** A library page as browsed: a sort menu, whose entries reload the list, over the grid. */
+const libraryPage = (items: unknown[], token?: string) => ({
+	contents: {
+		singleColumnBrowseResultsRenderer: {
+			tabs: [
+				{
+					tabRenderer: {
+						selected: true,
+						content: {
+							sectionListRenderer: {
+								header: {
+									musicSideAlignedItemRenderer: {
+										startItems: [
+											{
+												musicSortFilterButtonRenderer: {
+													title: { runs: [{ text: "Recent activity" }] },
+													menu: {
+														musicMultiSelectMenuRenderer: {
+															options: [
+																{
+																	musicMultiSelectMenuItemRenderer: {
+																		title: { runs: [{ text: "A to Z" }] },
+																		selectedCommand: {
+																			commandExecutorCommand: {
+																				commands: [
+																					{
+																						browseSectionListReloadEndpoint: {
+																							continuation: {
+																								reloadContinuationData: { continuation: "sort-reload" },
+																							},
+																						},
+																					},
+																				],
+																			},
+																		},
+																	},
+																},
+															],
+														},
+													},
+												},
+											},
+										],
+									},
+								},
+								contents: [{ gridRenderer: { items, ...nextPage(token) } }],
+							},
+						},
+					},
+				},
+			],
+		},
+	},
+});
+
+const laterPage = (items: unknown[], token?: string) => ({
+	continuationContents: { gridContinuation: { items, ...nextPage(token) } },
+});
+
+const tiles = (from: number, to: number) =>
+	Array.from({ length: to - from + 1 }, (_, index) => tile(`VLPL${from + index}`, `List ${from + index}`));
+
+describe("a library longer than one page", () => {
+	/** Answers a browse by the continuation it names, and the first page by its browse id. */
+	const pages = (byKey: Record<string, unknown>) => {
+		answer = ({ body }) => byKey[String(body.continuation ?? body.browseId)];
+	};
+	const asked = () => sent.map(({ body }) => body.continuation ?? body.browseId);
+
+	async function walk(adapter: YouTubeAdapter, filter?: "playlists") {
+		const read = [];
+		let continuation: string | undefined;
+		do {
+			// oxlint-disable-next-line no-await-in-loop -- each page names the next one
+			const page = await adapter.query({ type: "library", filter, continuation });
+			read.push(page.items.map((item) => ("id" in item ? item.id : "")));
+			continuation = page.continuation;
+		} while (continuation && read.length < 10);
+		return read;
+	}
+
+	it("walks the playlists to the end, in upstream order", async () => {
+		pages({
+			"FEmusic_liked_playlists": libraryPage([newPlaylistTile, tile("VLLM", "Liked Music"), ...tiles(1, 23)], "page-2"),
+			"page-2": laterPage(tiles(24, 48), "page-3"),
+			"page-3": laterPage(tiles(49, 60)),
+		});
+		const read = await walk(adapterFor(), "playlists");
+		expect(read.map((page) => page.length)).toEqual([24, 25, 12]);
+		expect(read.flat()).toEqual(["VLLM", ...Array.from({ length: 60 }, (_, index) => `VLPL${index + 1}`)]);
+		expect(asked()).toEqual(["FEmusic_liked_playlists", "page-2", "page-3"]);
+	});
+
+	it("walks the landing the same way, through an empty last page", async () => {
+		pages({
+			"FEmusic_library_landing": libraryPage(tiles(1, 25), "page-2"),
+			"page-2": laterPage(tiles(26, 33), "page-3"),
+			"page-3": laterPage([]),
+		});
+		expect((await walk(adapterFor())).map((page) => page.length)).toEqual([25, 8, 0]);
+	});
+
+	it("does not take a sort order for a second page", async () => {
+		pages({ FEmusic_liked_playlists: libraryPage(tiles(1, 3)) });
+		const page = await adapterFor().query({ type: "library", filter: "playlists" });
+		expect(page.items).toHaveLength(3);
+		expect(page.continuation).toBeUndefined();
+	});
+
+	it("ends when a page points back at one already read", async () => {
+		pages({
+			"FEmusic_liked_playlists": libraryPage(tiles(1, 2), "page-2"),
+			"page-2": laterPage(tiles(3, 4), "page-3"),
+			"page-3": laterPage(tiles(5, 6), "page-2"),
+		});
+		expect(await walk(adapterFor(), "playlists")).toHaveLength(3);
+		expect(asked()).toEqual(["FEmusic_liked_playlists", "page-2", "page-3"]);
+	});
+
+	it("answers the same token twice, never with the upstream one, and an unknown one with nothing", async () => {
+		pages({
+			"FEmusic_liked_playlists": libraryPage(tiles(1, 2), "page-2"),
+			"page-2": laterPage(tiles(3, 4)),
+		});
+		const adapter = adapterFor();
+		const { continuation } = await adapter.query({ type: "library", filter: "playlists" });
+		expect(continuation).not.toBe("page-2");
+		const again = () => adapter.query({ type: "library", filter: "playlists", continuation });
+		expect(await again()).toEqual(await again());
+		sent = [];
+		expect(await adapter.query({ type: "library", continuation: "evicted" })).toEqual({ items: [] });
+		expect(sent).toEqual([]);
+	});
+
+	it("lists a playlist with a square cover and leaves out one drawn as a video", async () => {
+		pages({
+			FEmusic_liked_playlists: libraryPage([
+				tile("VLmixed", "Songs and videos"),
+				tile("VLvideos", "Videos only", [400, 225]),
+			]),
+		});
+		const { items } = await adapterFor().query({ type: "library", filter: "playlists" });
+		expect(items.map((item) => ("title" in item ? item.title : ""))).toEqual(["Songs and videos"]);
+	});
+});

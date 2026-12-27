@@ -52,6 +52,8 @@ export type Channel = {
 	owner?: string;
 	avatarUrl?: string;
 };
+/** `asked` is every continuation a walk has already spent, so a list that points back at itself ends. */
+type FeedToken = { browseId: string; params?: string; continuation?: string; asked?: string[] };
 type Continuable = { has_continuation?: boolean; getContinuation?: () => Promise<unknown> };
 
 /**
@@ -551,14 +553,14 @@ export class YouTubeAdapter {
 	#cookie?: string;
 	readonly #continuations = new Map<string, { next: () => Promise<unknown>; skipVideos: boolean }>();
 	/**
-	 * Home's own tokens, opaque outside this process: a chip's browse parameters, or a page's upstream
-	 * continuation string. Unlike `#continuations` these are never spent. A chip has to survive being
-	 * tabbed away from and back to, and a continuation has to survive the router serving a cached home
-	 * page whose token was already used on the way down, which would otherwise land a reader at the
+	 * Home's and the library's own tokens, opaque outside this process: a chip's browse parameters, or a
+	 * page's upstream continuation string. Unlike `#continuations` these are never spent. A chip has to
+	 * survive being tabbed away from and back to, and a continuation has to survive the router serving a
+	 * cached page whose token was already used on the way down, which would otherwise land a reader at the
 	 * bottom of a feed that can no longer grow. Replaying either one just refetches the same page.
 	 * ponytail: a flat cap standing in for an expiry clock. An evicted token degrades, it does not fail.
 	 */
-	readonly #homeTokens = new Map<string, { browseId: string; params?: string; continuation?: string }>();
+	readonly #feedTokens = new Map<string, FeedToken>();
 	/**
 	 * The last track a history report opened. `addToWatchHistory` and `updateWatchTime` are both stamped
 	 * with the playback id their `TrackInfo` minted, so asking for the info a second time reports a
@@ -607,7 +609,7 @@ export class YouTubeAdapter {
 		this.#cookie = undefined;
 		this.#sessionKey = undefined;
 		this.#continuations.clear();
-		this.#homeTokens.clear();
+		this.#feedTokens.clear();
 		this.#settingEndpoints.clear();
 		this.#playing = undefined;
 		await rm(this.#cachePath, { recursive: true, force: true });
@@ -618,6 +620,7 @@ export class YouTubeAdapter {
 		// shared branch below expects, and its first page, a filtered page and a later page all go
 		// through one browse, so it is routed before that branch rather than inside the switch.
 		if (request.type === "home") return this.#home(request, await this.#getClient());
+		if (request.type === "library") return this.#library(request, await this.#getClient());
 		if ("continuation" in request && request.continuation) {
 			const continuation = this.#continuations.get(request.continuation);
 			if (!continuation) throw new Error("Continuation expired");
@@ -661,18 +664,6 @@ export class YouTubeAdapter {
 					items: withSearchTopResult(source, page.items, (url) => this.#resources.registerArtwork(url)),
 				};
 			}
-			case "library":
-				// The landing feed is recent activity, not the whole library, so the one filter with a list
-				// of its own asks for that list: `FEmusic_liked_playlists` is every playlist the account
-				// holds, where the landing shows only the few it surfaces. The navigation rail is its caller.
-				return this.#page(
-					(
-						await this.#browse(
-							client,
-							request.filter === "playlists" ? "FEmusic_liked_playlists" : "FEmusic_library_landing"
-						)
-					)?.contents
-				);
 			case "radio": {
 				// `music.getUpNext` asserts its way down to `.as(MusicQueue)` and then to an automix node,
 				// so this goes through the raw endpoint like `#browse` does. The radio playlist id is named
@@ -1148,9 +1139,8 @@ export class YouTubeAdapter {
 	 * `music.getLibrary()` throws on the shape YouTube serves today ("Expected node of any type
 	 * Grid, MusicShelf, got ItemSection"), because its typed wrapper asserts a layout upstream has
 	 * moved on from. `extractEntities` only ever reads `id` and `item_type` off parsed nodes, so
-	 * the wrapper buys nothing here and the generic browse parse survives a re-layout.
-	 * ponytail: no continuation token, since those live on the wrapper. Add one back if these
-	 * feeds ever need a second page.
+	 * the wrapper buys nothing here and the generic browse parse survives a re-layout. Its continuation
+	 * goes with it, so `#library` reads the grid's own.
 	 *
 	 * The parse hands the tree back inside a `SuperParsedResult`, which keeps it in a private field:
 	 * `walk` reaches nothing through it, so every feed browsed here came back as an empty page until
@@ -1211,13 +1201,13 @@ export class YouTubeAdapter {
 	 */
 	async #home(request: { filter?: string; continuation?: string }, client: Innertube): Promise<Page<MusicEntity>> {
 		const registerArtwork = (url: string) => this.#resources.registerArtwork(url);
-		const next = request.continuation ? this.#homeTokens.get(request.continuation) : undefined;
+		const next = request.continuation ? this.#feedTokens.get(request.continuation) : undefined;
 		// An unknown continuation ends the scroll rather than restarting it: answering with the first
 		// page here would append the shelves already on screen, and then do it again forever.
 		if (request.continuation && !next?.continuation) return { items: [] };
 		// An unknown or evicted chip is the unfiltered feed. Reloading a filtered home after a restart
 		// hands back exactly that, and it is not an error.
-		const chip = request.filter ? this.#homeTokens.get(request.filter) : undefined;
+		const chip = request.filter ? this.#feedTokens.get(request.filter) : undefined;
 		const source = next?.continuation
 			? await this.#continue(client, next.continuation)
 			: (await this.#browse(client, chip?.browseId ?? "FEmusic_home", chip?.params))?.contents;
@@ -1225,7 +1215,7 @@ export class YouTubeAdapter {
 		const sections = extractSections(source, registerArtwork);
 		const filters = extractHomeFilters(source).map((filter) => ({
 			label: filter.label,
-			token: filter.params ? this.#mintHome({ browseId: filter.browseId, params: filter.params }) : undefined,
+			token: filter.params ? this.#mintFeed({ browseId: filter.browseId, params: filter.params }) : undefined,
 			selected: filter.selected || undefined,
 		}));
 		const continuation = feedContinuation(source);
@@ -1236,29 +1226,50 @@ export class YouTubeAdapter {
 			items: extractEntities(source, registerArtwork, true),
 			sections: sections.length ? sections : undefined,
 			filters: filters.length ? filters : undefined,
-			continuation: continuation ? this.#mintHome({ browseId: "FEmusic_home", continuation }) : undefined,
+			continuation: continuation ? this.#mintFeed({ browseId: "FEmusic_home", continuation }) : undefined,
 		};
 	}
 
-	#mintHome(value: { browseId: string; params?: string; continuation?: string }) {
+	/**
+	 * One page of a library list, about twenty-five tiles, and a token for the next. The landing orders
+	 * everything held by recent activity, so the one filter with a list of its own asks for that list:
+	 * `FEmusic_liked_playlists` is the playlists alone, in upstream's order. The navigation rail is its caller.
+	 */
+	async #library(request: { filter?: string; continuation?: string }, client: Innertube): Promise<Page<MusicEntity>> {
+		const held = request.continuation ? this.#feedTokens.get(request.continuation) : undefined;
+		// An unknown token ends the list, for the reason `#home` states.
+		if (request.continuation && !held?.continuation) return { items: [] };
+		const browseId = request.filter === "playlists" ? "FEmusic_liked_playlists" : "FEmusic_library_landing";
+		const source = held?.continuation
+			? await this.#continue(client, held.continuation)
+			: (await this.#browse(client, browseId))?.contents;
+		const asked = held?.continuation ? [...(held.asked ?? []), held.continuation] : [];
+		const next = gridContinuation(source);
+		return {
+			items: extractEntities(source, (url) => this.#resources.registerArtwork(url)),
+			continuation: next && !asked.includes(next) ? this.#mintFeed({ browseId, continuation: next, asked }) : undefined,
+		};
+	}
+
+	#mintFeed(value: FeedToken) {
 		// A chip keeps the token it was first minted under. The router caches a filtered feed by that
 		// token, and every response restates every chip, so a fresh token per response made each tap a
 		// cache miss and refetched a feed the reader had opened seconds before. It is moved to the back
 		// so the eviction below takes continuations, which are spent, before a chip still on screen.
 		// ponytail: linear scan over at most 200 entries per chip.
 		if (!value.continuation) {
-			for (const [token, held] of this.#homeTokens) {
+			for (const [token, held] of this.#feedTokens) {
 				if (held.continuation || held.browseId !== value.browseId || held.params !== value.params) continue;
-				this.#homeTokens.delete(token);
-				this.#homeTokens.set(token, held);
+				this.#feedTokens.delete(token);
+				this.#feedTokens.set(token, held);
 				return token;
 			}
 		}
 		const token = randomBytes(18).toString("base64url");
-		this.#homeTokens.set(token, value);
-		if (this.#homeTokens.size > 200) {
-			const oldest = this.#homeTokens.keys().next();
-			if (!oldest.done) this.#homeTokens.delete(oldest.value);
+		this.#feedTokens.set(token, value);
+		if (this.#feedTokens.size > 200) {
+			const oldest = this.#feedTokens.keys().next();
+			if (!oldest.done) this.#feedTokens.delete(oldest.value);
 		}
 		return token;
 	}
@@ -1586,6 +1597,20 @@ export function extractHomeFilters(
 export function feedContinuation(value: unknown): string | undefined {
 	let token: string | undefined;
 	walk(value, (node) => {
+		if (!token && typeof node.continuation === "string" && node.continuation) token = node.continuation;
+	});
+	return token;
+}
+
+/**
+ * The next page of a library grid, off the grid itself. Not `feedContinuation`: the sort menu above the
+ * grid carries reload tokens under the same key, and a list with no second page would answer with one of
+ * those, which is the first page again in another order.
+ */
+export function gridContinuation(value: unknown): string | undefined {
+	let token: string | undefined;
+	walk(value, (node) => {
+		if (!["Grid", "gridContinuation", "MusicShelf", "musicShelfContinuation"].includes(String(node.type))) return;
 		if (!token && typeof node.continuation === "string" && node.continuation) token = node.continuation;
 	});
 	return token;

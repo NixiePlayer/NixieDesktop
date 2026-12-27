@@ -19,8 +19,18 @@ import { isAlbum, isArtist, isPlaylist, isPodcast } from "#/shared/entities";
  * reader has seen and offers the save otherwise, which is where it started.
  */
 const held = new Set<string>();
+/** What the rail lists: `listed` as upstream orders it, under every edit made here since. */
 let playlists: Playlist[] = [];
-let reading: Promise<void> | undefined;
+let listed: Playlist[] = [];
+let added: Playlist[] = [];
+const edited = new Map<string, Partial<Playlist>>();
+const removed = new Set<string>();
+/** Saves and follows made this session, which a page read before them would otherwise take back. */
+const toggled = new Set<string>();
+/** The walk in progress or done. A walk that is no longer this one lands nothing. */
+let walk: symbol | undefined;
+/** Counts account changes, so a rail that stays mounted through one reads the new account's list. */
+let account = 0;
 const listeners = new Set<() => void>();
 
 const emit = () => listeners.forEach((listener) => listener());
@@ -38,27 +48,55 @@ export function markHeld(items: MusicEntity[]) {
 }
 
 /**
- * Every playlist the account holds, read once per session and edited in place after that. Not the
- * library landing, which is recent activity and names only the few playlists it happens to surface.
+ * The edits are kept apart from the rows rather than written into them, because upstream's list lands a
+ * page at a time: a playlist renamed or deleted before its page arrives has to stay that way.
  */
-function readPlaylists() {
-	reading ??= queryMusic({ type: "library", filter: "playlists" })
-		.then((page) => {
-			// A saved show is listed beside the playlists, and it is nowhere to put a song.
-			playlists = page.items.filter((item) => isPlaylist(item) && !isPodcast(item));
-			markHeld(playlists);
-			emit();
-		})
-		.catch(() => {
-			// An empty rail is what a failed read already looks like. Asked for again on the next mount.
-			reading = undefined;
-		});
+function arrange() {
+	const own = new Set(added.map((playlist) => playlist.id));
+	const rows = listed.filter((playlist) => !own.has(playlist.id) && !removed.has(playlist.id));
+	// A new playlist leads the list the way upstream lists it: below the pinned ones, above the rest.
+	const at = rows.filter((playlist) => playlist.pinned).length;
+	playlists = [...rows.slice(0, at), ...added, ...rows.slice(at)].map((playlist) => {
+		const edit = edited.get(playlist.id);
+		return edit ? { ...playlist, ...edit } : playlist;
+	});
+	emit();
 }
+
+/**
+ * Every playlist the account holds, read once per session and edited in place after that. Not the
+ * library landing, which mixes them with everything else held. Each page is on the rail as it lands.
+ */
+export async function readPlaylists() {
+	if (walk) return;
+	const current = (walk = Symbol("playlists"));
+	try {
+		let continuation: string | undefined;
+		do {
+			const page = await queryMusic({ type: "library", filter: "playlists", continuation });
+			// Signed out or switched while the page was on the wire: these are another account's.
+			if (walk !== current) return;
+			const known = new Set(listed.map((playlist) => playlist.id));
+			// A saved show is listed beside the playlists, and it is nowhere to put a song.
+			const more: Playlist[] = page.items.filter(isPlaylist).filter((item) => !known.has(item.id) && !isPodcast(item));
+			listed = [...listed, ...more];
+			markHeld(more.filter((item) => !removed.has(item.id) && !toggled.has(item.id)));
+			arrange();
+			continuation = page.continuation;
+		} while (continuation);
+	} catch {
+		// What was read stays listed. Asked for again from the start on the next mount.
+		if (walk === current) walk = undefined;
+	}
+}
+
+export const listPlaylists = (): Playlist[] => playlists;
 
 /** The rail's list and the submenu's, which are the same list. */
 export function usePlaylists(): Playlist[] {
-	useEffect(readPlaylists, []);
-	return useSyncExternalStore(subscribe, () => playlists);
+	const current = useSyncExternalStore(subscribe, () => account);
+	useEffect(() => void readPlaylists(), [current]);
+	return useSyncExternalStore(subscribe, listPlaylists);
 }
 
 /** Whether the library holds this release, playlist or artist, as far as anything here knows. */
@@ -71,6 +109,7 @@ export const useHeld = (id: string): boolean => useSyncExternalStore(subscribe, 
  * a caller that has a page cache to invalidate.
  */
 async function toggle(id: string, next: boolean, command: MusicCommand, failure: string): Promise<boolean> {
+	toggled.add(id);
 	if (next) held.add(id);
 	else held.delete(id);
 	emit();
@@ -98,30 +137,34 @@ export const saveToLibrary = (id: string, saved: boolean) =>
 export const setSubscribed = (artistId: string, subscribed: boolean) =>
 	toggle(artistId, subscribed, { type: "subscribe", artistId, subscribed }, messages().shell.subscriptionNotUpdated);
 
-/** A new playlist leads the list the way upstream lists it: below the pinned ones, above the rest. */
 export function addPlaylist(playlist: Playlist) {
-	const at = playlists.filter((held) => held.pinned).length;
-	playlists = [...playlists.slice(0, at), playlist, ...playlists.slice(at)];
+	added = [playlist, ...added];
 	held.add(playlist.id);
-	emit();
+	arrange();
 }
 
 /** An edit saved on the playlist page, so the rail stops naming it the way it was named before. */
 export function updatePlaylist(id: string, patch: Partial<Playlist>) {
-	playlists = playlists.map((playlist) => (playlist.id === id ? { ...playlist, ...patch } : playlist));
-	emit();
+	edited.set(id, { ...edited.get(id), ...patch });
+	arrange();
 }
 
 export function removePlaylist(id: string) {
-	playlists = playlists.filter((playlist) => playlist.id !== id);
+	removed.add(id);
+	added = added.filter((playlist) => playlist.id !== id);
 	held.delete(id);
-	emit();
+	arrange();
 }
 
 /** Another account holds other things, so none of this survives a sign-in change. */
 export function resetLibrary() {
 	held.clear();
-	playlists = [];
-	reading = undefined;
-	emit();
+	listed = [];
+	added = [];
+	edited.clear();
+	removed.clear();
+	toggled.clear();
+	walk = undefined;
+	account += 1;
+	arrange();
 }
