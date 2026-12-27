@@ -7,6 +7,8 @@ export const shell: typeof en = {
 	settings: "Impostazioni",
 	updateReady: "Aggiornamento pronto",
 	toggleNavigation: "Mostra o nascondi navigazione",
+	collapseSidebar: "Comprimi barra laterale",
+	expandSidebar: "Espandi barra laterale",
 	resizeNavigation: "Ridimensiona navigazione",
 	goBack: "Indietro",
 	goForward: "Avanti",

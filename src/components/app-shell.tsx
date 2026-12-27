@@ -71,6 +71,7 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
+import { Kbd } from "./ui/kbd";
 import { toast } from "./ui/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
@@ -278,18 +279,29 @@ function TopBar({
 			    cannot be measured from here and the padding is fixed. Windows and Linux draw the controls
 			    into the page, and window-controls-inset clears them from whichever edge they sit on. */}
 			<div className="mac:pl-20 flex flex-1 items-center gap-1">
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					// The ghost button paints an expanded trigger as pressed, which is a menu's look and not a rail's.
-					className="not-hover:aria-expanded:bg-transparent"
-					aria-label={m.shell.toggleNavigation}
-					aria-expanded={navOpen}
-					aria-controls="navigation-rail"
-					onClick={onToggleNav}
-				>
-					{navOpen ? <PanelLeft /> : <PanelLeftOpen />}
-				</Button>
+				<Tooltip>
+					<TooltipTrigger
+						render={
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								// The ghost button paints an expanded trigger as pressed, which is a menu's look and not a rail's.
+								className="not-hover:aria-expanded:bg-transparent"
+								aria-label={m.shell.toggleNavigation}
+								aria-expanded={navOpen}
+								aria-controls="navigation-rail"
+								aria-keyshortcuts={isMac ? "Meta+B" : "Control+B"}
+								onClick={onToggleNav}
+							/>
+						}
+					>
+						{navOpen ? <PanelLeft /> : <PanelLeftOpen />}
+					</TooltipTrigger>
+					<TooltipContent side="bottom">
+						{navOpen ? m.shell.collapseSidebar : m.shell.expandSidebar}
+						<Kbd>{isMac ? "⌘B" : "Ctrl+B"}</Kbd>
+					</TooltipContent>
+				</Tooltip>
 				<Button
 					variant="ghost"
 					size="icon-sm"
