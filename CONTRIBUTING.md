@@ -31,7 +31,8 @@ See [Development](README.md#development) in the README. Short version: Node 26, 
 
 macOS, Windows and Linux all work for development. On macOS the Xcode command line tools
 and the Node distribution headers are required. `scripts/build-native.mjs` builds the
-small AppKit trackpad bridge for Intel and Apple Silicon using Node-API.
+two small Node-API addons, the AppKit trackpad bridge and the Now Playing one, for Intel and
+Apple Silicon.
 `scripts/dev-app-name.mjs` renames and re-signs the development Electron bundle.
 Both scripts are no-ops off macOS; no extra tools are needed there.
 Trackpad navigation uses native contact phases on macOS, not speed or idle-time guesses. Line endings are LF everywhere, which `.gitattributes` enforces on

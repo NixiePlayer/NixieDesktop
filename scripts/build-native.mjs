@@ -9,29 +9,34 @@ if (process.platform === "darwin") {
 	if (!existsSync(join(headers, "node_api.h"))) throw new Error("Install Node 26 with its include/node headers.");
 	const root = join(import.meta.dirname, "..");
 	mkdirSync(join(root, "dist-native"), { recursive: true });
-	execFileSync(
-		"xcrun",
-		[
-			"clang",
-			"-bundle",
-			"-undefined",
-			"dynamic_lookup",
-			"-fobjc-arc",
-			"-fblocks",
-			"-DNAPI_VERSION=8",
-			"-mmacosx-version-min=12.0",
-			"-arch",
-			"arm64",
-			"-arch",
-			"x86_64",
-			"-I",
-			headers,
-			"-framework",
-			"AppKit",
-			join(root, "electron/native/scroll-gesture.m"),
-			"-o",
-			join(root, "dist-native/scroll-gesture.node"),
-		],
-		{ stdio: "inherit" }
-	);
+	for (const [name, framework] of [
+		["scroll-gesture", "AppKit"],
+		["now-playing", "MediaPlayer"],
+	]) {
+		execFileSync(
+			"xcrun",
+			[
+				"clang",
+				"-bundle",
+				"-undefined",
+				"dynamic_lookup",
+				"-fobjc-arc",
+				"-fblocks",
+				"-DNAPI_VERSION=8",
+				"-mmacosx-version-min=12.0",
+				"-arch",
+				"arm64",
+				"-arch",
+				"x86_64",
+				"-I",
+				headers,
+				"-framework",
+				framework,
+				join(root, `electron/native/${name}.m`),
+				"-o",
+				join(root, `dist-native/${name}.node`),
+			],
+			{ stdio: "inherit" }
+		);
+	}
 }

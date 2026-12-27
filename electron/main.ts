@@ -1514,6 +1514,9 @@ void app
 		// The menu roles (About, Hide, Quit) and Linux notifications read the name from here on. See
 		// `STORAGE_NAME` for why it cannot be set any earlier.
 		app.setName(APP_NAME);
+		// Loading it is what installs it. Before the first window, since the first track must not be ahead of it.
+		if (process.platform === "darwin")
+			createRequire(import.meta.url)(join(app.getAppPath(), "dist-native/now-playing.node"));
 		// Packaged builds get `build/icon.icns` from electron-builder, but development runs the stock
 		// Electron binary, which brings its own dock icon along. It gets the blue mark rather than the
 		// red one, so a development window is never mistaken for the installed app beside it.
