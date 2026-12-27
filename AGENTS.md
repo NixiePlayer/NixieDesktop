@@ -83,7 +83,7 @@ Unofficial YouTube Music desktop client for macOS, Windows and Linux. Electron m
 - Mix (`RD…`) pages are held once per session in `api.ts` because upstream draws a new mix per request.
 - `electron-updater` is imported as a default export and destructured (CommonJS).
 - The update feed is the `generic` provider on `releases/latest/download`, not `github`: that provider reads the rendered release page, which GitHub answers with a cached 504 for minutes after a release.
-- `electron/native/now-playing.m` makes the Now Playing writes of one main loop turn a single publish. Chromium pushes the entry field by field, title first, and macOS publishes the first push at once and holds the rest for half a second, so without it Control Center reads a title with no artist and no cover.
+- `electron/native/now-playing.m` makes the Now Playing writes of 50 ms a single publish, and a write naming another track starts the wait again. Chromium pushes the entry field by field, title first and the cover about a millisecond after the text, and macOS publishes the first push at once and holds the rest for half a second, so without it Control Center reads a title with no artist and no cover.
 - `scripts/dev-app-name.mjs` renames and re-signs the dev Electron bundle; without the ad-hoc signature macOS refuses every notification.
 
 ## Architecture notes
