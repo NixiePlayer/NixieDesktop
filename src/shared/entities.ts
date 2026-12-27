@@ -184,6 +184,18 @@ export function searchAnchor(top: MusicEntity | undefined): { artistId?: string;
 }
 
 /**
+ * The same items, with each artist read off a byline replaced by the full entity from `known`. A byline
+ * holds a name and an id and never a photo, so a card drawn from one is an empty circle.
+ */
+export function withKnownArtists(items: MusicEntity[], known: MusicEntity[]): MusicEntity[] {
+	return items.map((item) =>
+		isArtist(item) && !item.artworkUrl
+			? (known.find((other) => isArtist(other) && other.id === item.id && other.artworkUrl) ?? item)
+			: item
+	);
+}
+
+/**
  * An artist page lists releases the way YouTube orders them, newest first, which puts anniversary
  * reissues ahead of the records someone searched the name to find. Nothing upstream ranks albums by
  * popularity, but two lists already on the page are ranked: the search results, and the artist's top

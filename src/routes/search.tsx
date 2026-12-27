@@ -32,6 +32,7 @@ import {
 	searchAnchor,
 	trackAlbumId,
 	toTracks,
+	withKnownArtists,
 } from "#/shared/entities";
 import type { Messages } from "#/shared/i18n";
 
@@ -211,7 +212,13 @@ function SearchPage() {
 							)}
 						</div>
 					)}
-					{top && <MediaShelf title={m.pages.search.fromThis(kindOf(top), entityKind(top, m))} items={from} />}
+					{top && (
+						<FromThis
+							title={m.pages.search.fromThis(kindOf(top), entityKind(top, m))}
+							items={withKnownArtists(from, items)}
+							details={artist}
+						/>
+					)}
 					{artistId && artist && (
 						<Await
 							promise={artist}
@@ -249,6 +256,28 @@ function kindOf(item: MusicEntity) {
 	if (isAlbum(item)) return "album";
 	if (isArtist(item)) return "artist";
 	return isPodcast(item) ? "podcast" : "playlist";
+}
+
+/**
+ * What the top result points at. The artist nearly always has a row in the same ranking, which is where
+ * its photo comes from. Only one that does not waits for the artist page.
+ */
+function FromThis({
+	title,
+	items,
+	details,
+}: {
+	title: string;
+	items: MusicEntity[];
+	details?: Promise<Page<MusicEntity>>;
+}) {
+	const shelf = <MediaShelf title={title} items={items} />;
+	if (!details || !items.some((item) => isArtist(item) && !item.artworkUrl)) return shelf;
+	return (
+		<Await promise={details} fallback={shelf}>
+			{(page) => <MediaShelf title={title} items={withKnownArtists(items, page.items)} />}
+		</Await>
+	);
 }
 
 /** By id, never "the first artist on the page": an artist page carries related artists too. */

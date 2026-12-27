@@ -19,6 +19,7 @@ import {
 	isTrack,
 	searchAnchor,
 	toTracks,
+	withKnownArtists,
 } from "./entities";
 
 const artist: Artist = { id: "ar1", name: "Artist" };
@@ -138,6 +139,20 @@ describe("search anchor", () => {
 		expect(searchAnchor(playlist)).toEqual({ from: [] });
 		expect(searchAnchor(item)).toEqual({ from: [] });
 		expect(searchAnchor(undefined)).toEqual({ from: [] });
+	});
+});
+
+describe("artists read off a byline", () => {
+	const pictured: Artist = { ...artist, artworkUrl: "nixie://app/artwork/a", listeners: "1M monthly listeners" };
+
+	it("takes the photo from wherever the page already has that artist", () => {
+		const { from } = searchAnchor({ ...track, album });
+		expect(withKnownArtists(from, [track, { ...pictured, id: "ar2" }, artist, pictured])).toEqual([album, pictured]);
+	});
+
+	it("keeps the byline when nothing knows better, and a photo it already has", () => {
+		expect(withKnownArtists([artist], [track, album])).toEqual([artist]);
+		expect(withKnownArtists([pictured], [{ ...pictured, artworkUrl: "nixie://app/artwork/b" }])).toEqual([pictured]);
 	});
 });
 
