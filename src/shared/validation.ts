@@ -295,10 +295,20 @@ export function validatePairingSecret(value: unknown): asserts value is string {
  * Which of the browser's Google accounts a link uses, as a sign-in index.
  * ponytail: only the first ten are probed and accepted; a browser holding more reaches only those.
  */
-export function validateAuthUser(value: unknown): asserts value is number {
+function validateAuthUser(value: unknown): asserts value is number {
 	if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 9) {
 		throw new TypeError("Invalid account");
 	}
+}
+
+/** A brand channel's page id, which goes out in a request header. Upstream's are 21 digits. */
+export function isPageId(value: unknown): value is string {
+	return typeof value === "string" && /^\d{1,64}$/.test(value);
+}
+
+/** The token of one offered account, as `offerAccounts` in main mints it. */
+export function validateAccountChoice(value: unknown): asserts value is string {
+	if (typeof value !== "string" || !/^[\w-]{24}$/.test(value)) throw new TypeError("Invalid account");
 }
 
 /**
@@ -309,6 +319,7 @@ export function validateAuthUser(value: unknown): asserts value is number {
 export function validateLinkedAccount(value: unknown): asserts value is LinkedAccount {
 	if (!record(value)) throw new TypeError("Invalid linked account");
 	if (value.authUser !== undefined) validateAuthUser(value.authUser);
+	if (value.pageId !== undefined && !isPageId(value.pageId)) throw new TypeError("Invalid linked account");
 	const source = value.source === undefined ? "browser" : value.source;
 	if (source === "browser") {
 		if (typeof value.browser !== "string" || typeof value.profile !== "string") {

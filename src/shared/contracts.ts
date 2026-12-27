@@ -270,10 +270,12 @@ export interface AuthState {
 	 * `data-refused` is macOS refusing Nixie the linked browser's profiles, which a session read off disk
 	 * needs every few minutes to stay playable. `browser` names it, and `allowBrowser` is the way out.
 	 *
-	 * `choose-account` is only ever an answer to a sign-in: the browser holds more than one Google
-	 * account, and the reader picks one of `accounts` before anything is linked.
+	 * `choose-account` is only ever an answer to a sign-in or to `switchAccount`: the session holds more
+	 * than one Google account or channel, and the reader picks one of `accounts` before anything is linked.
 	 */
 	status: "signed-out" | "signing-in" | "authenticated" | "expired" | "unentitled" | "data-refused" | "choose-account";
+	/** Which account an `authenticated` session is, as a token that only ever compares equal to itself. */
+	account?: string;
 	accountName?: string;
 	avatarUrl?: string;
 	accounts?: GoogleAccount[];
@@ -281,12 +283,16 @@ export interface AuthState {
 }
 
 /**
- * One of the Google accounts signed in to the same browser, addressed by its position in that
- * browser's sign-in list, which is what `X-Goog-AuthUser` names.
+ * One identity the session can use YouTube Music as: a Google account's own channel, or a brand channel
+ * it manages, each with a library of its own. `id` is a token main minted for this one offer. What it
+ * stands for, the account's index and the channel's page id, stays in main.
  */
 export interface GoogleAccount {
-	index: number;
+	id: string;
 	name: string;
+	handle?: string;
+	/** The Google account behind the channel, stated only when the session holds more than one. */
+	owner?: string;
 	avatarUrl?: string;
 }
 
@@ -344,11 +350,12 @@ export interface ExtensionSource {
  * off disk, an extension source is pulled through the native host. A legacy `linked-account.json` has
  * no `source` field and reads as a browser, the shape it always was. `authUser` is which of the
  * browser's Google accounts was chosen; a link without it uses the first, as every link once did.
+ * `pageId` is the brand channel chosen on that account; a link without it uses the account's own channel.
  */
 export type LinkedAccount = (
 	| { source: "browser"; browser: string; profile: string }
 	| { source: "extension"; installId: string; browser: string; pairingKey: string }
-) & { authUser?: number };
+) & { authUser?: number; pageId?: string };
 
 export interface Settings {
 	theme: Theme;
@@ -515,7 +522,10 @@ export interface NixieBridge {
 		/** Opens the system panel on that browser's folder, which is how macOS lets the reader allow it. */
 		allowBrowser(browser: string): Promise<BrowserAccess>;
 		importFromBrowser(account: BrowserAccount): Promise<AuthState>;
-		chooseAccount(index: number): Promise<AuthState>;
+		/** Answers a `choose-account` state with the `id` of one of the accounts it offered. */
+		chooseAccount(id: string): Promise<AuthState>;
+		/** Offers the linked session's accounts again. The link stands until another one is chosen. */
+		switchAccount(): Promise<AuthState>;
 		signOut(): Promise<AuthState>;
 		/** Browser profiles connected through the extension, as main holds them now. */
 		extensionSources(): Promise<ExtensionSource[]>;

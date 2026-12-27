@@ -19,6 +19,7 @@ For ordinary app failures, the in-app Error report contains only fixed diagnosti
 - No cookie store is decrypted by circumventing a browser's own protection. A Windows profile using app-bound encryption is not offered for sign-in at all, because reaching its key would mean impersonating the browser.
 - Windows installers and Linux AppImages are unsigned today, so verify a download against the releases page. macOS builds are signed. An unpacked extension and an unsigned application do not claim to resist malware already running as the same operating-system user.
 - Signed media URLs and remote parser objects never enter renderer state. Neither do the endpoints and feedback tokens behind the account settings: main holds them and replays them, and the renderer only ever names a setting and a boolean.
+- A brand channel's identifier stays in main and in the link file. The account chooser gets names, photos and one-time tokens, and main accepts only a token it has just offered.
 - Bundled documents are read by name from a fixed set, never from a path the renderer supplies.
 - Restricted decipher evaluation runs in a short-lived utility process with a capability-free VM context and a hard timeout.
 

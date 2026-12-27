@@ -307,8 +307,11 @@ async function withCookieDatabase<T>(path: string, read: (database: DatabaseSync
 	let database: DatabaseSync | undefined;
 	try {
 		await copyFile(path, copy).catch(rethrowRefusal);
-		// Recent writes can still be sitting in the write-ahead log.
-		await copyFile(`${path}-wal`, `${copy}-wal`).catch(() => undefined);
+		// Recent writes can still be sitting in the write-ahead log. There is none once the browser has closed,
+		// but one that will not copy leaves an incomplete store, which would read as a browser signed out.
+		await copyFile(`${path}-wal`, `${copy}-wal`).catch((error: unknown) => {
+			if ((error as { code?: unknown }).code !== "ENOENT") rethrowRefusal(error);
+		});
 		database = new DatabaseSync(copy, { readOnly: true });
 		return read(database);
 	} finally {

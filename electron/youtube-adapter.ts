@@ -14,7 +14,6 @@ import type {
 	BrowseTarget,
 	ExploreData,
 	ExploreSection,
-	GoogleAccount,
 	MusicCommand,
 	MusicEntity,
 	MusicQuery,
@@ -31,11 +30,28 @@ import type {
 import { diagnosticReason } from "../src/shared/diagnostics";
 import { autoPlaylist, isTrack } from "../src/shared/entities";
 import { messagesFor, type Language, type Messages } from "../src/shared/i18n";
+import { isPageId } from "../src/shared/validation";
 import type { SecureResourceRegistry } from "./media-protocol";
 
 type UnknownRecord = Record<string, unknown>;
 /** What a session is built for besides its cookies. The language is the one upstream answers in. */
-type SessionOptions = { region?: string; restricted?: boolean; language?: Language; accountIndex?: number };
+type SessionOptions = {
+	region?: string;
+	restricted?: boolean;
+	language?: Language;
+	accountIndex?: number;
+	/** The brand channel to speak as, or undefined for the Google account's own. */
+	pageId?: string;
+};
+/** An identity the session can use YouTube Music as. Never leaves main: `GoogleAccount` is what the renderer gets. */
+export type Channel = {
+	authUser: number;
+	pageId?: string;
+	name: string;
+	handle?: string;
+	owner?: string;
+	avatarUrl?: string;
+};
 type Continuable = { has_continuation?: boolean; getContinuation?: () => Promise<unknown> };
 
 /**
@@ -86,6 +102,7 @@ function text(value: unknown): string | undefined {
 	if (typeof value === "string") return value;
 	if (!record(value)) return;
 	if (typeof value.text === "string") return value.text;
+	if (typeof value.simpleText === "string") return value.simpleText;
 	if (Array.isArray(value.runs))
 		return value.runs
 			.map((run) => text(run))
@@ -450,6 +467,81 @@ function walk(value: unknown, visit: (node: UnknownRecord) => void, seen = new S
 		if (Array.isArray(child)) child.forEach((item) => walk(item, visit, seen));
 		else walk(child, visit, seen);
 	}
+}
+
+/** Which identity an account switcher row stands for, out of its `selectActiveIdentityEndpoint`. */
+function switchTarget(endpoint: unknown) {
+	let pageId: string | undefined;
+	let signinUrl = "";
+	let syncId: string | undefined;
+	const tokens = record(endpoint) && Array.isArray(endpoint.supportedTokens) ? endpoint.supportedTokens : [];
+	for (const token of tokens.filter(record)) {
+		if (record(token.pageIdToken)) pageId ||= firstString(token.pageIdToken, "pageId");
+		if (record(token.accountSigninToken)) signinUrl ||= firstString(token.accountSigninToken, "signinUrl") ?? "";
+		if (record(token.datasyncIdToken)) syncId ||= firstString(token.datasyncIdToken, "datasyncIdToken");
+	}
+	const query = new URLSearchParams(signinUrl.slice(signinUrl.indexOf("?") + 1));
+	// A sync id reads `channel||account` for a brand channel and `account||` for the account's own.
+	const synced = /^([^|]+)\|\|[^|]+$/.exec(syncId ?? "")?.[1];
+	return { pageId: pageId || query.get("pageid") || synced, authUser: query.get("authuser"), syncId };
+}
+
+/**
+ * The channels one Google account can use YouTube Music as, out of a raw `account/accounts_list` asked
+ * under that account's index: its own channel, and the brand channels it manages, told apart by the page
+ * id only a brand channel has. `listed` says whether the list named this account at all, usable or not.
+ *
+ * Left out: a row upstream disabled, a brand account that has no channel (acting as one is what creates
+ * it), and a row whose page id cannot be sent, which would speak as the main channel under another name.
+ * A Google account without a channel of its own stays, since YouTube Music serves it like any other.
+ */
+export function extractChannels(data: unknown, authUser: number) {
+	const channels: (Omit<Channel, "avatarUrl"> & { photo?: string })[] = [];
+	const rows: unknown[] = [];
+	const add = (item: UnknownRecord, email?: string) => {
+		const target = switchTarget(
+			record(item.serviceEndpoint) ? item.serviceEndpoint.selectActiveIdentityEndpoint : undefined
+		);
+		// The list can name the browser's other accounts too, and their own index answers for those.
+		if (target.authUser !== null && Number(target.authUser) !== authUser) return;
+		const name = firstString(item, "accountName");
+		const thumbnails = record(item.accountPhoto) ? item.accountPhoto.thumbnails : undefined;
+		const largest: unknown = Array.isArray(thumbnails) ? thumbnails.at(-1) : undefined;
+		const photo = record(largest) ? firstString(largest, "url")?.replace(/^\/\//, "https://") : undefined;
+		rows.push([target.pageId, target.syncId, email, name, photo]);
+		if (!name || item.isDisabled === true) return;
+		if (target.pageId !== undefined && (!isPageId(target.pageId) || item.hasChannel === false)) return;
+		if (channels.some((channel) => channel.pageId === target.pageId)) return;
+		channels.push({
+			authUser,
+			pageId: target.pageId,
+			name,
+			handle: firstString(item, "channelHandle"),
+			owner: email,
+			photo,
+		});
+	};
+	const visit = (value: unknown, email?: string) => {
+		if (Array.isArray(value)) return value.forEach((child) => visit(child, email));
+		if (!record(value)) return;
+		const header = record(value.header) ? value.header : {};
+		const stated = [
+			record(header.googleAccountHeaderRenderer) && firstString(header.googleAccountHeaderRenderer, "email"),
+			record(header.accountItemSectionHeaderRenderer) && firstString(header.accountItemSectionHeaderRenderer, "title"),
+		].find((label) => label && label.includes("@"));
+		const owner = stated || email;
+		for (const [key, child] of Object.entries(value)) {
+			if ((key === "accountItem" || key === "accountItemRenderer") && record(child)) add(child, owner);
+			else visit(child, owner);
+		}
+	};
+	visit(data);
+	const own = channels.find((channel) => !channel.pageId)?.name;
+	return {
+		listed: rows.length > 0,
+		signature: JSON.stringify(rows),
+		channels: channels.map((channel) => ({ ...channel, owner: channel.owner ?? own })),
+	};
 }
 
 export class YouTubeAdapter {
@@ -957,27 +1049,34 @@ export class YouTubeAdapter {
 	 */
 	async account() {
 		const client = await this.#getClient();
+		const { pageId } = await this.#getSessionOptions();
 		const accounts = await client.account.getInfo(true);
-		const selected = accounts.find((account) => account.is_selected) ?? accounts[0];
+		// A brand channel is found by its own id, and one the list no longer names goes unnamed rather than
+		// borrowing the main channel's name.
+		const selected = pageId
+			? accounts.find((account) => switchTarget(account.endpoint?.payload).pageId === pageId)
+			: (accounts.find((account) => account.is_selected) ?? accounts[0]);
 		if (!selected) return;
 		// Sorted small to large, and the largest is the one a retina 28px avatar wants.
 		const photo = selected.account_photo.at(-1)?.url;
 		return {
 			accountName: selected.account_name.text,
+			handle: selected.channel_handle?.text,
 			avatarUrl: photo ? this.#resources.registerArtwork(photo) : undefined,
 		};
 	}
 
 	/**
-	 * Every Google account the copied cookies are signed in to, in the browser's own order. Each index
-	 * is asked who it is, the way youtube.com's account switcher asks, until one answers signed out or
-	 * repeats an account already seen (upstream answers an index past the end either way). Throwaway
-	 * sessions without a player, since only the one account menu request goes out on each.
+	 * Every channel of every Google account the copied cookies are signed in to, in the browser's own
+	 * order. Each index is asked for its list, the way youtube.com's account switcher asks, until one
+	 * answers signed out or repeats a list already seen (upstream answers an index past the end either
+	 * way). Raw, because the address heading each list is dropped by the parse. Throwaway sessions
+	 * without a player, since only the one request goes out on each.
 	 */
-	async accounts(): Promise<GoogleAccount[]> {
+	async accounts(): Promise<Channel[]> {
 		const cookie = await this.#getCookieHeader();
 		const lang = (await this.#getSessionOptions()).language ?? "en";
-		const accounts: GoogleAccount[] = [];
+		const accounts: Channel[] = [];
 		const seen = new Set<string>();
 		for (let index = 0; index < 10; index++) {
 			const client = await Innertube.create({
@@ -987,20 +1086,22 @@ export class YouTubeAdapter {
 				account_index: index,
 				retrieve_player: false,
 			});
-			const items = await client.account.getInfo(true).catch(() => []);
-			const selected = items.find((item) => item.is_selected);
-			const photo = selected?.account_photo.at(-1)?.url;
-			// ponytail: name and photo URL tell accounts apart; two with both equal would read as the end.
-			const key = `${selected?.account_name.text}|${photo}`;
-			if (!selected || seen.has(key)) break;
-			seen.add(key);
-			accounts.push({
-				index,
-				name: selected.account_name.text ?? "",
-				avatarUrl: photo ? this.#resources.registerArtwork(photo) : undefined,
-			});
+			const response = await client.actions
+				.execute("account/accounts_list", {
+					requestType: "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER",
+					callCircumstance: "SWITCHING_USERS_FULL",
+					client: "WEB",
+				})
+				.catch(() => undefined);
+			const { listed, signature, channels } = extractChannels(response?.data, index);
+			if (!listed || seen.has(signature)) break;
+			seen.add(signature);
+			for (const { photo, ...channel } of channels) {
+				accounts.push({ ...channel, avatarUrl: photo ? this.#resources.registerArtwork(photo) : undefined });
+			}
 		}
-		return accounts;
+		const several = accounts.some((account) => account.authUser !== accounts[0]?.authUser);
+		return several ? accounts : accounts.map((account) => ({ ...account, owner: undefined }));
 	}
 
 	/**
@@ -1174,7 +1275,7 @@ export class YouTubeAdapter {
 		// old value. Compared as one string so a single check covers all of them.
 		const session = await this.#getSessionOptions();
 		const language = session.language ?? "en";
-		const key = `${session.region ?? ""}|${session.restricted ? "1" : ""}|${language}|${session.accountIndex ?? 0}`;
+		const key = `${session.region ?? ""}|${session.restricted ? "1" : ""}|${language}|${session.accountIndex ?? 0}|${session.pageId ?? ""}`;
 		if ((!this.#client && !this.#building) || cookie !== this.#cookie || key !== this.#sessionKey) {
 			this.#cookie = cookie;
 			this.#sessionKey = key;
@@ -1190,6 +1291,12 @@ export class YouTubeAdapter {
 					// Sent as `X-Goog-AuthUser` on every request, the header youtube.com itself uses to pick
 					// among the Google accounts a browser holds.
 					account_index: session.accountIndex,
+				}).then((client) => {
+					// Set on the built session, where it goes out as `onBehalfOfUser` and `X-Goog-PageId`, and never
+					// passed to `create`: that writes it into the session cache, and a later session for the main
+					// channel restored from that cache would go on speaking as the brand one.
+					if (session.pageId) client.session.context.user.onBehalfOfUser = session.pageId;
+					return client;
 				})
 			);
 			this.#building = build;

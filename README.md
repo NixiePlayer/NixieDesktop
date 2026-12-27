@@ -204,6 +204,10 @@ current value, so Nixie reads that profile again while it runs, at most once a m
 as long as the account stays linked. There is no password field, and no way to paste a
 session by hand.
 
+A session can hold more than one Google account, and a Google account can have more than
+one channel. When it does, Nixie asks which one to use. Each has its own library and its
+own Premium subscription. Switch account in the account menu asks again.
+
 Which browsers it can read from depends on how each one stores its cookies:
 
 | Browser | macOS | Linux | Windows |

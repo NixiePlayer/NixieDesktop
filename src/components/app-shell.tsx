@@ -15,6 +15,7 @@ import {
 	Search,
 	Settings,
 	User,
+	Users,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { heldSuggestions, queryMusic, rememberSearch } from "#/lib/api";
@@ -360,6 +361,18 @@ function AccountMenu({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (a
 							<span className="sr-only">{m.shell.updateReady}</span>
 						</span>
 					)}
+				</DropdownMenuItem>
+				<DropdownMenuItem
+					onClick={() =>
+						void window.nixie?.auth.switchAccount().then(
+							// Nothing is paused: the session goes on under the chooser, and only another account ends it.
+							onAuthChange,
+							() => toast.add({ title: m.shell.accountsUnavailable, type: "error" })
+						)
+					}
+				>
+					<Users />
+					{m.shell.switchAccount}
 				</DropdownMenuItem>
 				<DropdownMenuItem
 					onClick={() => {

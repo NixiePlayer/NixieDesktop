@@ -12,6 +12,8 @@ export const shell: typeof en = {
 	goForward: "Avanti",
 	signedIn: "Accesso eseguito",
 	account: (name) => `Account: ${name}`,
+	switchAccount: "Cambia account",
+	accountsUnavailable: "Impossibile elencare i tuoi account",
 	signOut: "Esci",
 	searchPlaceholder: "Cerca brani, album e artisti",
 	seeAllResults: (query) => `Mostra tutti i risultati per “${query}”`,

@@ -11,6 +11,8 @@ export const shell = {
 	goForward: "Go forward",
 	signedIn: "Signed in",
 	account: (name: string) => `Account: ${name}`,
+	switchAccount: "Switch account",
+	accountsUnavailable: "Could not list your accounts",
 	signOut: "Sign out",
 	searchPlaceholder: "Search songs, albums, and artists",
 	seeAllResults: (query: string) => `See all results for “${query}”`,

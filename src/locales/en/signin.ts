@@ -36,7 +36,7 @@ export const signin = {
 		`Nixie can read ${browser} now, but found no YouTube session in it. Sign in at music.youtube.com there, then check again.`,
 	chooseTitle: "Choose an account",
 	chooseIntro:
-		"This browser is signed in to more than one Google account. Choose the one Nixie uses. To change it later, sign out and sign in again.",
+		"Each Google account and each of its channels has its own library, and its own Music Premium subscription. Choose the one Nixie uses. To change it later, choose Switch account in the account menu.",
 	back: "Back",
 	disclaimer:
 		"Nixie is an independent, unofficial client and is not affiliated with, endorsed by, or sponsored by Google or YouTube. YouTube and YouTube Music are trademarks of Google LLC. Nixie plays only what the account you link can already play, and your use of that account stays subject to YouTube's terms. It reaches YouTube through the private interface the YouTube Music apps use, which YouTube does not publish or support, so the account you link carries whatever risk that brings.",

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { release } from "node:os";
@@ -37,14 +38,14 @@ import type {
 	Track,
 	UpdateState,
 } from "../src/shared/contracts";
-import type { GoogleAccount, LinkedAccount } from "../src/shared/contracts";
+import type { LinkedAccount } from "../src/shared/contracts";
 import { diagnosticIssueUrl, diagnosticReport } from "../src/shared/diagnostics";
 import { artistNames } from "../src/shared/entities";
 import { messagesFor, resolveLanguage } from "../src/shared/i18n";
 import {
+	validateAccountChoice,
 	validateBrowserAccount,
 	validateDocumentName,
-	validateAuthUser,
 	validateInstallId,
 	validateLinkedAccount,
 	validateMusicCommand,
@@ -70,7 +71,7 @@ import { SecureResourceRegistry } from "./media-protocol";
 import { EXTENSION_ID, NATIVE_HOST_NAME, registerNativeHost } from "./native-host-register";
 import { NativeHostServer } from "./native-host-server";
 import { StateStore } from "./state-store";
-import { onParserError, YouTubeAdapter } from "./youtube-adapter";
+import { type Channel, onParserError, YouTubeAdapter } from "./youtube-adapter";
 
 const authPartition = "persist:nixie-auth";
 // Exact hostnames, so `youtube.com` does not stand in for `www.youtube.com`. A link to a host that
@@ -334,16 +335,37 @@ async function notifyTrackChange(track: Track) {
 
 let refreshedAt = 0;
 let refreshInFlight: Promise<void> | undefined;
-// Bumped by every `clearSession`. A refresh captures it when it starts and writes nothing once it has
-// moved: its cookies belong to a session that was signed out or replaced while it was on the wire.
+// Bumped by every `clearSession` and every change of channel. A refresh captures it when it starts and
+// writes nothing once it has moved: its cookies belong to a session that was signed out or replaced
+// while it was on the wire.
 let sessionEpoch = 0;
-/** Which of the linked browser's Google accounts InnerTube speaks as, as the link names it. */
-let authUser = 0;
+/** Which of the linked browser's accounts and channels InnerTube speaks as, as the link names it. */
+type Identity = Pick<LinkedAccount, "authUser" | "pageId">;
+let identity: Identity = {};
 /**
- * A sign-in waiting on the reader to pick one of the browser's accounts. The cookies wait here, not in
- * the partition, so nothing looks signed in until an account is chosen and has passed the checks.
+ * A choice waiting on the reader, among the browser's accounts and their channels. A sign-in keeps its
+ * cookies here and not in the partition, so nothing looks signed in until an account is chosen and has
+ * passed the checks. Without `cookies` the choice is a switch, over a session that stays linked.
  */
-let pendingSignIn: { cookies: ImportedCookie[]; link: LinkedAccount; accounts: GoogleAccount[] } | undefined;
+type PendingChoice = { cookies?: ImportedCookie[]; link: LinkedAccount; accounts: (Channel & { id: string })[] };
+let pendingChoice: PendingChoice | undefined;
+/**
+ * The account on screen, as the renderer knows it: a token that says nothing, minted again whenever the
+ * channel, the session or the account behind it changes. Two accounts can share a display name.
+ */
+let accountToken: { id: string; of: string; label?: string } | undefined;
+
+/**
+ * `login` is the cookie Google mints per sign-in, so a browser signed in to someone else is told apart
+ * whatever the names. A lookup that failed has no `label`, which is no evidence of another account.
+ */
+function accountId(who: Identity, login: string, label?: string) {
+	const of = JSON.stringify([who.authUser ?? 0, who.pageId, login]);
+	const renamed = label && accountToken?.label && accountToken.label !== label;
+	if (accountToken?.of !== of || renamed) accountToken = { id: randomUUID(), of };
+	accountToken.label ??= label;
+	return accountToken.id;
+}
 // A linked extension is not gone the moment it is not connected: at a cold start it reconnects on its
 // own alarm, a minute or more later. Unseen for this long it is treated as removed, and the copied
 // session is cleared as PRIVACY.md promises rather than kept for as long as the app runs.
@@ -352,6 +374,33 @@ let lastExtensionSeenAt = Date.now();
 // Until this launch's first pull, the partition holds what the previous launch pulled.
 let extensionPulled = false;
 let lastBrowserRefreshFailure: string | undefined;
+/** The login the session on screen belongs to. */
+let lastLogin: string | undefined;
+
+const headerOf = (cookies: { name: string; value: string }[]) =>
+	cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+
+/** The cookie Google mints per sign-in, which is what names the login. Read by name, never by position. */
+function loginOf(header: string) {
+	const values = new Map(header.split("; ").map((pair) => [pair.split("=", 1)[0], pair.slice(pair.indexOf("=") + 1)]));
+	return values.get("SAPISID") ?? values.get("__Secure-3PAPISID");
+}
+
+/**
+ * Called with every set of cookies the linked browser really answered with. Signed in to someone else, or
+ * to nobody, it is no longer the session on screen: an open choice names accounts of the login before by
+ * an index that now means another, and the page shows that login's library. A read that failed is neither,
+ * so the callers that empty the partition over one do not come through here.
+ */
+function noteLogin(cookies: ImportedCookie[]) {
+	const login = loginOf(headerOf(cookies));
+	const replaced = lastLogin !== undefined && login !== lastLogin;
+	lastLogin = login;
+	if (!replaced) return;
+	sessionEpoch += 1;
+	pendingChoice = undefined;
+	void pushAuthState();
+}
 
 async function writeCookies(cookies: ImportedCookie[]) {
 	const authSession = session.fromPartition(authPartition);
@@ -388,8 +437,15 @@ async function clearSession() {
 	await rm(linkPath(), { force: true });
 	sessionEpoch += 1;
 	refreshedAt = Date.now();
-	authUser = 0;
-	pendingSignIn = undefined;
+	identity = {};
+	pendingChoice = undefined;
+	accountToken = undefined;
+	lastLogin = undefined;
+}
+
+/** Refuses to go on with a sign-in or a switch once a sign-out, or another session, has the last word. */
+function assertOpen(epoch: number) {
+	if (epoch !== sessionEpoch) throw new Error("That sign-in is no longer open. Please start again.");
 }
 
 /**
@@ -419,7 +475,8 @@ async function refreshLinkedCookies() {
 		try {
 			link = JSON.parse(await readFile(linkPath(), "utf8"));
 			validateLinkedAccount(link);
-			authUser = link.authUser ?? 0;
+			// A switch that moved the epoch has already named another channel than the file just read.
+			if (epoch === sessionEpoch) identity = { authUser: link.authUser, pageId: link.pageId };
 		} catch (error) {
 			await write([]);
 			throw error;
@@ -445,7 +502,8 @@ async function refreshLinkedCookies() {
 				throw error;
 			});
 			lastBrowserRefreshFailure = undefined;
-			return write(cookies);
+			await write(cookies);
+			return noteLogin(cookies);
 		}
 		const connected = nativeHost.connections().some((connection) => connection.installId === link.installId);
 		const gone = !connected && Date.now() - lastExtensionSeenAt > EXTENSION_GRACE_MS;
@@ -456,6 +514,7 @@ async function refreshLinkedCookies() {
 			lastExtensionSeenAt = Date.now();
 			await write(cookies);
 			extensionPulled = true;
+			noteLogin(cookies);
 		} catch (error) {
 			// Every message on this branch is a fixed string from the host server or safeStorage: no path,
 			// no cookie, no token.
@@ -481,8 +540,23 @@ async function refreshLinkedCookies() {
 async function cookieHeader() {
 	await refreshLinkedCookies().catch(() => undefined);
 	const cookies = await session.fromPartition(authPartition).cookies.get({ domain: ".youtube.com" });
-	return cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+	return headerOf(cookies);
 }
+
+/** Tells the renderer what the session is now. Dropped when a sign-out overlaps the lookup. */
+async function pushAuthState() {
+	const epoch = sessionEpoch;
+	const state = await authState();
+	if (epoch === sessionEpoch && mainWindow && !mainWindow.isDestroyed()) {
+		mainWindow.webContents.send("auth:state", state);
+	}
+}
+
+const askEntitlement = (adapter: YouTubeAdapter) =>
+	adapter.entitled().catch(async (error: unknown) => {
+		await logger.failure("entitlement check", error, "warn");
+		return undefined;
+	});
 
 /**
  * Nixie plays without advertisements, in the background, and out of its own audio engine, which are
@@ -495,19 +569,23 @@ async function cookieHeader() {
  * response that arrived without formats is not evidence of anything, and locking a paying listener
  * out of their own music over it is the worse failure by a distance.
  */
-async function authState(): Promise<AuthState> {
-	const header = await cookieHeader();
-	if (!/(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=/.test(header)) return { status: "signed-out" };
+async function authState(
+	adapter = youtube,
+	who = identity,
+	entitlement?: Promise<boolean | undefined>
+): Promise<AuthState> {
+	const login = loginOf(await cookieHeader());
+	if (login === undefined) return { status: "signed-out" };
+	// A launch whose first refresh failed goes on with the cookies of the last run.
+	lastLogin ??= login;
+	const epoch = sessionEpoch;
 	// The name and the photo are worth one request, not the sign-in gate: an account YouTube will
 	// not describe is still an account, and the menu falls back to naming the service.
 	const [account, entitled] = await Promise.all([
-		youtube.account().catch(async (error: unknown) => {
+		adapter.account().catch(async (error: unknown) => {
 			await logger.failure("account lookup", error);
 		}),
-		youtube.entitled().catch(async (error: unknown) => {
-			await logger.failure("entitlement check", error, "warn");
-			return undefined;
-		}),
+		entitlement ?? askEntitlement(adapter),
 	]);
 	await logger.write(
 		"info",
@@ -516,6 +594,11 @@ async function authState(): Promise<AuthState> {
 	if (entitled === false) return { status: "unentitled" };
 	return {
 		status: "authenticated",
+		// An answer that a sign-out or a switch overtook must not rename the account there is now.
+		account:
+			epoch !== sessionEpoch
+				? undefined
+				: accountId(who, login, account ? `${account.accountName} ${account.handle ?? ""}` : undefined),
 		accountName: account?.accountName ?? "YouTube Music",
 		avatarUrl: account?.avatarUrl,
 	};
@@ -532,30 +615,42 @@ async function authState(): Promise<AuthState> {
  * partition is cleared, the adapter is rebuilt, the entitlement is checked, and the link is written
  * only for a session Nixie will actually play. A refused profile leaves no link behind, so the next
  * attempt starts from nothing. The two callers differ only in where the cookies came from and what
- * `source` the link records.
+ * `source` the link records. `choice` is what a refused account goes back to: Premium belongs to one
+ * channel and not to its neighbours, so the others stay on offer.
  */
-async function linkSession(cookies: ImportedCookie[], link: LinkedAccount): Promise<AuthState> {
+async function linkSession(cookies: ImportedCookie[], link: LinkedAccount, choice?: PendingChoice): Promise<AuthState> {
 	const authSession = session.fromPartition(authPartition);
+	// `clearSession` moves the epoch twice, and any more is a sign-out that overlapped it.
+	const epoch = sessionEpoch + 2;
 	await clearSession();
+	assertOpen(epoch);
 	await writeCookies(cookies);
+	lastLogin = loginOf(headerOf(cookies));
 	try {
-		authUser = link.authUser ?? 0;
+		identity = { authUser: link.authUser, pageId: link.pageId };
 		youtube = createAdapter();
-		// Nixie must not guess which account a browser signed in to several means: the first is only the
-		// browser's default. A failed lookup reads as one account, which is the sign-in as it always was.
+		// Nixie must not guess which account or channel a session holding several means: the first is only
+		// the browser's default. A failed lookup reads as one account, which is the sign-in as it always was.
 		if (link.authUser === undefined) {
 			const accounts = await youtube.accounts().catch(async (error: unknown) => {
 				await logger.failure("account list", error, "warn");
 				return [];
 			});
+			assertOpen(epoch);
 			if (accounts.length > 1) {
 				await logger.write("info", `session import: ${accounts.length} accounts to choose from`);
 				await clearSession();
-				pendingSignIn = { cookies, link, accounts };
-				return { status: "choose-account", accounts };
+				return offerAccounts({ cookies, link, accounts });
+			}
+			// The only one on offer is not always the default: the default can be the one YouTube disabled.
+			const [only] = accounts;
+			if (only) {
+				link = { ...link, authUser: only.authUser, pageId: only.pageId };
+				identity = { authUser: only.authUser, pageId: only.pageId };
 			}
 		}
 		const state = await authState();
+		assertOpen(epoch);
 		if (state.status === "unentitled") {
 			throw new Error("That account has no YouTube Music Premium subscription, which Nixie requires");
 		}
@@ -563,29 +658,99 @@ async function linkSession(cookies: ImportedCookie[], link: LinkedAccount): Prom
 		await writeFile(linkPath(), JSON.stringify(link), { mode: 0o600 });
 		return state;
 	} catch (error) {
-		await authSession.clearStorageData();
+		if (epoch === sessionEpoch) {
+			await authSession.clearStorageData();
+			pendingChoice = choice;
+		}
 		throw error;
 	}
 }
 
 async function importFromBrowser(account: unknown) {
 	validateBrowserAccount(account);
+	const epoch = sessionEpoch;
 	await logger.write(
 		"info",
 		`session import: browser ${Object.hasOwn(BROWSER_BUNDLE_IDS, account.browser) ? account.browser : "unknown"}`
 	);
 	const cookies = await readYouTubeCookies(account);
 	await logger.write("info", `session import: ${cookies.length} values read`);
+	assertOpen(epoch);
 	return linkSession(cookies, { source: "browser", browser: account.browser, profile: account.profile });
 }
 
-/** The second half of a sign-in that stopped at `choose-account`, for the account the reader picked. */
-async function chooseAccount(index: unknown) {
-	validateAuthUser(index);
-	const pending = pendingSignIn;
-	if (!pending?.accounts.some((account) => account.index === index))
-		throw new Error("That sign-in is no longer open. Please start again.");
-	return linkSession(pending.cookies, { ...pending.link, authUser: index });
+/** Holds a choice open and answers the renderer's half of it: what to draw, and a token to pick by. */
+function offerAccounts(choice: Omit<PendingChoice, "accounts"> & { accounts: Channel[] }): AuthState {
+	const accounts = choice.accounts.map((account) => ({ ...account, id: randomBytes(18).toString("base64url") }));
+	pendingChoice = { ...choice, accounts };
+	return {
+		status: "choose-account",
+		accounts: accounts.map(({ id, name, handle, owner, avatarUrl }) => ({ id, name, handle, owner, avatarUrl })),
+	};
+}
+
+/** The second half of whatever stopped at `choose-account`, for the account the reader picked. */
+async function chooseAccount(id: unknown) {
+	validateAccountChoice(id);
+	const pending = pendingChoice;
+	const chosen = pending?.accounts.find((account) => account.id === id);
+	if (!pending || !chosen) throw new Error("That sign-in is no longer open. Please start again.");
+	const link = { ...pending.link, authUser: chosen.authUser, pageId: chosen.pageId };
+	return pending.cookies ? linkSession(pending.cookies, link, pending) : switchSession(link);
+}
+
+let switching: Promise<AuthState> | undefined;
+
+/**
+ * Reopens the choice for the linked session, which goes on as it is unless another account is picked.
+ * Two asks at once share one answer, since each offer replaces the tokens of the one before it.
+ */
+function switchAccount() {
+	return (switching ??= (async () => {
+		const epoch = sessionEpoch;
+		const link: unknown = JSON.parse(await readFile(linkPath(), "utf8"));
+		validateLinkedAccount(link);
+		const accounts = await youtube.accounts();
+		// Signed out while YouTube was answering: the offer would link a session that was just removed.
+		if (epoch !== sessionEpoch) throw new Error("Session replaced");
+		if (!accounts.length) throw new Error("No accounts listed");
+		return offerAccounts({ link, accounts });
+	})().finally(() => {
+		switching = undefined;
+	}));
+}
+
+/**
+ * The same cookies under another channel. It is checked on an adapter of its own, so a channel without
+ * Premium is refused with the linked one still playing.
+ */
+async function switchSession(link: LinkedAccount): Promise<AuthState> {
+	let epoch = sessionEpoch;
+	const adapter = createAdapter(link);
+	// A probe that could not tell is asked once more, since a later one saying no would find the session
+	// this replaces already gone.
+	const entitled = (await askEntitlement(adapter)) ?? (await askEntitlement(adapter));
+	const state = await authState(adapter, link, Promise.resolve(entitled));
+	if (state.status === "unentitled") {
+		throw new Error("That account has no YouTube Music Premium subscription, which Nixie requires");
+	}
+	await refreshInFlight?.catch(() => undefined);
+	assertOpen(epoch);
+	if (state.status !== "authenticated") throw new Error("That profile is not signed in to YouTube");
+	// Moved before the write, so no refresh or lookup that began under the old channel lands after it, and
+	// stamped so none starts while the link file is half written.
+	epoch = sessionEpoch += 1;
+	refreshedAt = Date.now();
+	await writeFile(linkPath(), JSON.stringify(link), { mode: 0o600 });
+	// A sign-out during the write removed the link, and the write put it back.
+	if (epoch !== sessionEpoch) {
+		await rm(linkPath(), { force: true });
+		assertOpen(epoch);
+	}
+	identity = { authUser: link.authUser, pageId: link.pageId };
+	pendingChoice = undefined;
+	youtube = adapter;
+	return state;
 }
 
 /** The extension's counterpart of importFromBrowser: pull the profile's cookies through the host. */
@@ -603,11 +768,13 @@ async function importFromExtension(installId: unknown, pairingSecret: unknown) {
 	validatePairingSecret(pairingSecret);
 	const source = nativeHost.connections().find((connection) => connection.installId === installId);
 	if (!source) throw new Error("That browser is no longer connected");
+	const epoch = sessionEpoch;
 	// Before the pull: a platform that cannot hold the secret refuses here, without asking the browser
 	// for cookies that would only be thrown away.
 	await logger.write("info", "session import: extension");
 	const pairingKey = await protectPairingSecret(pairingSecret);
 	const cookies = await nativeHost.pull(installId, pairingSecret);
+	assertOpen(epoch);
 	return linkSession(cookies, { source: "extension", installId, browser: source.browser, pairingKey });
 }
 
@@ -635,14 +802,8 @@ async function resumeExtensionSession(sources: ExtensionSource[]) {
 	if (key === lastLinkedSource) return;
 	lastLinkedSource = key;
 	if (!source) return;
-	const epoch = sessionEpoch;
 	refreshedAt = 0;
-	await refreshLinkedCookies().catch(() => undefined);
-	const state = await authState();
-	// A sign-out that overlapped the lookup has an empty partition, and this state describes the link
-	// it removed.
-	if (epoch !== sessionEpoch) return;
-	if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("auth:state", state);
+	await pushAuthState();
 }
 
 /**
@@ -671,7 +832,8 @@ async function awaitExtensionSession() {
 	refreshedAt = 0;
 }
 
-function createAdapter() {
+/** The adapter speaks as the linked channel, or only as `candidate` while a switch checks that one. */
+function createAdapter(candidate?: Identity) {
 	const adapter = new YouTubeAdapter(
 		resources,
 		join(app.getPath("userData"), "youtube-cache"),
@@ -682,7 +844,8 @@ function createAdapter() {
 			region: stateStore.snapshot.settings.region,
 			restricted: stateStore.snapshot.settings.restricted,
 			language: appLanguage(),
-			accountIndex: authUser,
+			accountIndex: (candidate ?? identity).authUser,
+			pageId: (candidate ?? identity).pageId,
 		}),
 		(message) => void logger.write("warn", message)
 	);
@@ -868,7 +1031,13 @@ function registerIpc() {
 	});
 	handle("auth:allow-browser", (_event, browser) => allowBrowser(browser));
 	handle("auth:import-browser", (_event, account) => importFromBrowser(account).catch(readableError));
-	handle("auth:choose-account", (_event, index) => chooseAccount(index).catch(readableError));
+	handle("auth:choose-account", (_event, id) => chooseAccount(id).catch(readableError));
+	handle("auth:switch-account", () =>
+		switchAccount().catch(async (error: unknown) => {
+			await logger.failure("account list", error, "warn");
+			throw new Error("Accounts unavailable");
+		})
+	);
 	handle("auth:extension-sources", () => nativeHost.connections());
 	handle("auth:link-extension", (_event, installId, pairingSecret) =>
 		importFromExtension(installId, pairingSecret).catch(readableError)

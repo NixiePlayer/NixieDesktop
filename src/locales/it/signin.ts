@@ -37,7 +37,7 @@ export const signin: typeof en = {
 		`Ora Nixie può leggere ${browser}, ma non vi ha trovato una sessione YouTube. Accedi lì a music.youtube.com, poi controlla di nuovo.`,
 	chooseTitle: "Scegli un account",
 	chooseIntro:
-		"In questo browser hai effettuato l'accesso a più di un account Google. Scegli quello che Nixie deve usare. Per cambiarlo in seguito, esci e accedi di nuovo.",
+		"Ogni account Google e ogni suo canale ha una propria raccolta e un proprio abbonamento Music Premium. Scegli quello che Nixie deve usare. Per cambiarlo in seguito, scegli Cambia account nel menu dell'account.",
 	back: "Indietro",
 	disclaimer:
 		"Nixie è un client indipendente e non ufficiale, e non è affiliato, approvato o sponsorizzato da Google o YouTube. YouTube e YouTube Music sono marchi di Google LLC. Nixie riproduce solo ciò che l'account che colleghi può già riprodurre, e l'uso di quell'account resta soggetto ai termini di YouTube. Nixie comunica con YouTube tramite l'interfaccia privata usata dalle app di YouTube Music, che YouTube non pubblica né supporta, quindi qualsiasi conseguenza ricade sull'account che colleghi.",

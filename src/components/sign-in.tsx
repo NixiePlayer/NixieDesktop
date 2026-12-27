@@ -172,7 +172,7 @@ function StillBlocked({ browser }: { browser: string }) {
 	);
 }
 
-/** One of the Google accounts a browser holds, offered when that browser holds more than one. */
+/** One of the accounts or channels a session can be used as, offered when it holds more than one. */
 function GoogleAccountRow({
 	account,
 	disabled,
@@ -183,12 +183,13 @@ function GoogleAccountRow({
 	onSelect: () => void;
 }) {
 	const m = useMessages();
+	const detail = [account.handle, account.owner].filter(Boolean).join(" · ");
 	return (
 		<button
 			type="button"
 			disabled={disabled}
 			onClick={onSelect}
-			aria-label={m.signin.continueWith(account.name)}
+			aria-label={m.signin.continueWith(account.name, detail)}
 			className="border-border bg-card hover:bg-accent flex items-center gap-3 rounded-xl border p-3 text-left transition-colors disabled:pointer-events-none disabled:opacity-60"
 		>
 			{account.avatarUrl ? (
@@ -196,7 +197,10 @@ function GoogleAccountRow({
 			) : (
 				<span className="bg-muted size-8 shrink-0 rounded-full" />
 			)}
-			<span className="truncate text-sm font-medium">{account.name}</span>
+			<span className="flex min-w-0 flex-col">
+				<span className="truncate text-sm font-medium">{account.name}</span>
+				{detail && <span className="text-muted-foreground truncate text-xs">{detail}</span>}
+			</span>
 			<ChevronRight className="text-muted-foreground ml-auto size-4 shrink-0" />
 		</button>
 	);
@@ -329,8 +333,19 @@ function ExtensionPairingRow({
 	);
 }
 
-/** The whole app is behind this. Nothing renders until an account is linked. */
-export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => void }) {
+/**
+ * The whole app is behind this. Nothing renders until an account is linked. With `switching` it is the
+ * account menu's chooser instead, over a session that is linked already, and `onCancel` goes back to it.
+ */
+export function SignInView({
+	switching,
+	onSignedIn,
+	onCancel,
+}: {
+	switching?: GoogleAccount[];
+	onSignedIn: (auth: AuthState) => void;
+	onCancel: () => void;
+}) {
 	const m = useMessages();
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -339,8 +354,8 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 	// The browser whose folder was picked to no effect, which is when the manual way is worth its space.
 	const [stillBlocked, setStillBlocked] = useState<string | undefined>(undefined);
 	const [sources, setSources] = useState<ExtensionSource[]>([]);
-	// Set when the browser just picked holds several Google accounts: the view asks which one instead.
-	const [choices, setChoices] = useState<GoogleAccount[] | undefined>(undefined);
+	// Set when the browser just picked holds several accounts or channels: the view asks which one instead.
+	const [choices, setChoices] = useState(switching);
 
 	const findAccounts = useCallback(async () => {
 		setBrowsers(undefined);
@@ -348,7 +363,9 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 		setBrowsers(found);
 		return found;
 	}, []);
-	useEffect(() => void findAccounts(), [findAccounts]);
+	useEffect(() => {
+		if (!switching) void findAccounts();
+	}, [switching, findAccounts]);
 
 	// Read once and follow the pushes, since the reader installs the extension with this screen open.
 	useEffect(() => {
@@ -416,10 +433,10 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 								<div className="flex flex-col gap-2">
 									{choices.map((account) => (
 										<GoogleAccountRow
-											key={account.index}
+											key={account.id}
 											account={account}
 											disabled={busy}
-											onSelect={() => run(window.nixie?.auth.chooseAccount(account.index))}
+											onSelect={() => run(window.nixie?.auth.chooseAccount(account.id))}
 										/>
 									))}
 								</div>
@@ -428,6 +445,7 @@ export function SignInView({ onSignedIn }: { onSignedIn: (auth: AuthState) => vo
 									disabled={busy}
 									className="self-start"
 									onClick={() => {
+										if (switching) return onCancel();
 										setError("");
 										setChoices(undefined);
 									}}
