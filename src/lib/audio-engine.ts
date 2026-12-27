@@ -143,6 +143,8 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	/** Set by the callers of `move` nobody watched happen, and read by `play` on the same tick. */
 	let unwatchedMove = false;
 	let restoreTo = 0;
+	/** The last track that started playing, and so the last one YouTube Music was told about. */
+	let heard: string | undefined;
 	/** When each deck's media was asked for, which is never later than when main minted its id. */
 	const preparedAt: [number, number] = [0, 0];
 	const reusable = (deck: Deck) => Date.now() - preparedAt[deck] < SOURCE_REUSE_MS;
@@ -565,7 +567,9 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		// sees it: `setPosition` below resets the clock, and every departure funnels through here. The
 		// gapless handoff arrives about SWITCH_LEAD_MS before the deck drains and never off `ended`.
 		const outgoing = state.playback.currentTrack;
-		if (outgoing && outgoing.id !== current.id && position > 0) report(outgoing.id, position);
+		// Only a track that played here: a restored one skipped unheard was reported by the run that played
+		// it, possibly under another account.
+		if (outgoing && outgoing.id !== current.id && outgoing.id === heard && position > 0) report(outgoing.id, position);
 
 		const token = ++generation;
 		const fastPath = preloaded?.trackId === current.id && reusable(preloaded.deck) ? preloaded : undefined;
@@ -639,6 +643,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			if (token !== generation) return elements[deck].pause();
 			set({ status: "playing" }, gainDb);
 			void persist();
+			heard = current.id;
 			report(current.id, 0);
 			// Repeat "one" advances on its own onto the track already playing, which is not news.
 			if (unwatched && current.id !== outgoing?.id) announce(current);

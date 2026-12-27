@@ -278,6 +278,20 @@ describe("audio engine", () => {
 		]);
 	});
 
+	it("reports nothing for a restored track skipped before it played", async () => {
+		const { engine, command, stored } = harness();
+		stored.playback.currentTrack = track("t1");
+		stored.playback.queue = [track("t1"), track("t2")];
+		stored.playback.queueIndex = 0;
+		stored.playback.positionSeconds = 42;
+		await engine.start();
+		engine.next();
+		await vi.waitFor(() => expect(command).toHaveBeenCalled());
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ type: "history", trackId: "t2", positionSeconds: 0 },
+		]);
+	});
+
 	it("reports nothing for a pause and resume of the track already playing", async () => {
 		const { engine, command } = harness();
 		await engine.start();
