@@ -17,7 +17,7 @@ import {
 	User,
 	Users,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { heldSuggestions, queryMusic, rememberSearch } from "#/lib/api";
 import { useMessages } from "#/lib/i18n";
 import { usePlaylists } from "#/lib/library";
@@ -119,6 +119,11 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 	const router = useRouter();
 	const navigate = useNavigate();
 
+	const toggleNav = useCallback(() => {
+		const rail = currentRail(squeezed);
+		setRail({ ...rail, open: !rail.open }, squeezed);
+	}, [squeezed]);
+
 	useEffect(() => {
 		if (!squeezed) endSqueeze();
 	}, [squeezed]);
@@ -132,6 +137,12 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 				event.preventDefault();
 				searchRef.current?.focus();
 				searchRef.current?.select();
+				return;
+			}
+			if (accelerator && event.key.toLowerCase() === "b") {
+				event.preventDefault();
+				// Held down, it would flap.
+				if (!event.repeat) toggleNav();
 				return;
 			}
 			if (accelerator && event.key === ",") {
@@ -172,17 +183,11 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 		};
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [engine, navigate, router]);
+	}, [engine, navigate, router, toggleNav]);
 
 	return (
 		<div className="bg-background grid h-full grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[3.5rem_minmax(0,1fr)_4.5rem]">
-			<TopBar
-				auth={auth}
-				onAuthChange={onAuthChange}
-				navOpen={navOpen}
-				onToggleNav={() => setRail({ ...currentRail(squeezed), open: !navOpen }, squeezed)}
-				searchRef={searchRef}
-			/>
+			<TopBar auth={auth} onAuthChange={onAuthChange} navOpen={navOpen} onToggleNav={toggleNav} searchRef={searchRef} />
 			<NavRail squeezed={squeezed} panelOpen={panel !== undefined}>
 				<RailItems open={navOpen} />
 			</NavRail>
