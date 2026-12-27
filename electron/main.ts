@@ -448,7 +448,7 @@ async function refreshLinkedCookies() {
 		const gone = !connected && Date.now() - lastExtensionSeenAt > EXTENSION_GRACE_MS;
 		try {
 			if (!connected) throw new Error(gone ? "Extension unseen past grace period" : "Extension not connected");
-			const secret = safeStorage.decryptString(Buffer.from(link.pairingKey, "base64"));
+			const { result: secret } = await safeStorage.decryptStringAsync(Buffer.from(link.pairingKey, "base64"));
 			const cookies = await nativeHost.pull(link.installId, secret);
 			lastExtensionSeenAt = Date.now();
 			await write(cookies);
@@ -586,12 +586,13 @@ async function chooseAccount(index: unknown) {
 }
 
 /** The extension's counterpart of importFromBrowser: pull the profile's cookies through the host. */
-function protectPairingSecret(secret: string) {
-	if (!safeStorage.isEncryptionAvailable()) throw new Error("Secure storage is not available on this computer");
+async function protectPairingSecret(secret: string) {
+	if (!(await safeStorage.isAsyncEncryptionAvailable()))
+		throw new Error("Secure storage is not available on this computer");
 	if (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text") {
 		throw new Error("Unlock a system keyring before pairing the extension");
 	}
-	return safeStorage.encryptString(secret).toString("base64");
+	return (await safeStorage.encryptStringAsync(secret)).toString("base64");
 }
 
 async function importFromExtension(installId: unknown, pairingSecret: unknown) {
@@ -602,7 +603,7 @@ async function importFromExtension(installId: unknown, pairingSecret: unknown) {
 	// Before the pull: a platform that cannot hold the secret refuses here, without asking the browser
 	// for cookies that would only be thrown away.
 	await logger.write("info", "session import: extension");
-	const pairingKey = protectPairingSecret(pairingSecret);
+	const pairingKey = await protectPairingSecret(pairingSecret);
 	const cookies = await nativeHost.pull(installId, pairingSecret);
 	return linkSession(cookies, { source: "extension", installId, browser: source.browser, pairingKey });
 }
