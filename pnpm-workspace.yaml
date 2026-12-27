@@ -3,8 +3,8 @@ allowBuilds:
   esbuild: true
   lightningcss: true
   unrs-resolver: true
-auditConfig:
-  ignoreGhsas:
+audit:
+  ignore:
     # braces stack exhaustion. No patched braces exists, and the only path to it is the shadcn CLI
     # (shadcn > fast-glob / ts-morph > micromatch > braces), a dev-only tool that is not packaged and
     # globs its own fixed patterns. Remove once shadcn or micromatch drops braces.
