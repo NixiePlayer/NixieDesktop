@@ -72,6 +72,7 @@ import {
 	DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { toast } from "./ui/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 // Search lives in the top bar, so the rail carries Explore instead, the way YouTube Music does.
 const navigation = [
@@ -455,6 +456,29 @@ function NavRail({
 	);
 }
 
+/** What a rail row says beside it on hover while the rail is icons. With labels the row says it itself. */
+function RailTip({
+	open,
+	tip,
+	render,
+	children,
+}: {
+	open: boolean;
+	tip: React.ReactNode;
+	render: React.ReactElement;
+	children: React.ReactNode;
+}) {
+	return (
+		<Tooltip disabled={open}>
+			<TooltipTrigger render={render}>{children}</TooltipTrigger>
+			{/* Far enough to leave the rail's border, which is its resize handle, clear. */}
+			<TooltipContent side="right" sideOffset={16} className="flex-col items-start gap-0.5">
+				{tip}
+			</TooltipContent>
+		</Tooltip>
+	);
+}
+
 function RailItems({ open }: { open: boolean }) {
 	// The same list the "Save to playlist" submenu offers, so a playlist created, renamed or deleted
 	// anywhere shows here without either side knowing about the other.
@@ -469,10 +493,15 @@ function RailItems({ open }: { open: boolean }) {
 	return (
 		<OverlayScroll className="min-w-0 flex-1" viewportClassName="flex flex-col gap-1 p-2 *:shrink-0">
 			{navigation.map((item) => (
-				<Link key={item.to} to={item.to} className={itemClass} title={open ? undefined : m.shell[item.label]}>
+				<RailTip
+					key={item.to}
+					open={open}
+					tip={m.shell[item.label]}
+					render={<Link to={item.to} className={itemClass} aria-label={open ? undefined : m.shell[item.label]} />}
+				>
 					<item.icon className="size-5 shrink-0" />
 					{open && <span className="truncate">{m.shell[item.label]}</span>}
-				</Link>
+				</RailTip>
 			))}
 
 			<hr className="border-border my-2" />
@@ -486,43 +515,76 @@ function RailItems({ open }: { open: boolean }) {
 				<NewPlaylistDialog />
 			</div>
 
-			{open &&
-				playlists.map((playlist) => (
-					<EntityContextMenu
+			{playlists.map((playlist) => {
+				const title = entityTitle(playlist, m);
+				// Whoever made it, or the label for the two nobody did.
+				const author = playlist.author ?? autoPlaylist(playlist.id, m)?.author;
+				const pin = playlist.pinned && <Pin aria-label={m.shell.pinned} className="size-3 shrink-0 fill-current" />;
+				// Which row the queue came from, which is the queue's own context and not the track on it:
+				// the same song sits in several playlists, and a radio or an album can be playing a song
+				// this playlist also holds, so a track-id test would light the wrong row, or several. The
+				// context carries the id `/playlist/$id` was opened with, which is the id this row links
+				// with, so there is nothing to normalize between them.
+				const playing = playback.context?.type === "playlist" &&
+					playback.context.id === playlist.id &&
+					playback.currentTrack && <PlayingBars paused={playback.status !== "playing"} />;
+				const count = playlist.itemCount && m.common.trackCount(playlist.itemCount);
+				const details = [author, count].filter(Boolean).join(" · ");
+				return (
+					<RailTip
 						key={playlist.id}
-						item={playlist}
+						open={open}
+						tip={
+							<>
+								<span className="line-clamp-3 font-medium wrap-anywhere">{title}</span>
+								{(pin || details) && (
+									<span className="text-background/70 flex items-center gap-1">
+										{pin}
+										<span className="line-clamp-2 wrap-anywhere">{details}</span>
+									</span>
+								)}
+							</>
+						}
 						render={
-							<Link
-								to="/playlist/$id"
-								params={{ id: playlist.id }}
-								search={{ find: undefined }}
-								className={cn(itemClass, "h-12 gap-3")}
+							<EntityContextMenu
+								item={playlist}
+								render={
+									<Link
+										to="/playlist/$id"
+										params={{ id: playlist.id }}
+										search={{ find: undefined }}
+										aria-label={open ? undefined : title}
+										className={cn(itemClass, open ? "h-12 gap-3" : "h-auto p-1")}
+									/>
+								}
 							/>
 						}
 					>
-						<Artwork src={entityArtwork(playlist)} className="size-8 rounded-sm" />
-						<span className="flex min-w-0 flex-col">
-							<span className="truncate">{entityTitle(playlist, m)}</span>
-							{/* Whoever made it, or the label for the two nobody did. */}
-							<span className="text-muted-foreground flex items-center gap-1 text-xs font-normal">
-								{playlist.pinned && <Pin aria-label={m.shell.pinned} className="size-3 shrink-0 fill-current" />}
-								<span className="min-w-0 truncate">{playlist.author ?? autoPlaylist(playlist.id, m)?.author}</span>
-							</span>
+						{/* The icons' cover takes the row's width, which a scrollbar that is always shown narrows. */}
+						<span className={cn("relative shrink-0", !open && "w-full")}>
+							<Artwork src={entityArtwork(playlist)} className={cn("rounded-sm", open ? "size-8" : "w-full")} />
+							{!open && playing && (
+								<span className="bg-background/70 absolute inset-0 flex items-center justify-center rounded-sm">
+									{playing}
+								</span>
+							)}
 						</span>
-						{/* Which row the queue came from, which is the queue's own context and not the track on it:
-					    the same song sits in several playlists, and a radio or an album can be playing a song
-					    this playlist also holds, so a track-id test would light the wrong row, or several. The
-					    context carries the id `/playlist/$id` was opened with, which is the id this row links
-					    with, so there is nothing to normalize between them. The margin is on the wrapper rather
-					    than on the bars, since `PlayingBars` takes no class and this is its only caller that
-					    needs one. */}
-						{playback.context?.type === "playlist" && playback.context.id === playlist.id && playback.currentTrack && (
-							<span className="ml-auto shrink-0 pl-2">
-								<PlayingBars paused={playback.status !== "playing"} />
-							</span>
+						{open && (
+							<>
+								<span className="flex min-w-0 flex-col">
+									<span className="truncate">{title}</span>
+									<span className="text-muted-foreground flex items-center gap-1 text-xs font-normal">
+										{pin}
+										<span className="min-w-0 truncate">{author}</span>
+									</span>
+								</span>
+								{/* The margin is on the wrapper rather than on the bars, since `PlayingBars` takes no class. */}
+								{playing && <span className="ml-auto shrink-0 pl-2">{playing}</span>}
+							</>
 						)}
-					</EntityContextMenu>
-				))}
+					</RailTip>
+				);
+			})}
 		</OverlayScroll>
 	);
 }
