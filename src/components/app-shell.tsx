@@ -506,7 +506,7 @@ function RailItems({ open }: { open: boolean }) {
 
 			<hr className="border-border my-2" />
 
-			<div className={cn("flex items-center gap-1", !open && "justify-center")}>
+			<div className={cn("flex items-center gap-1", !open && "pl-2")}>
 				{open && (
 					<span className="text-muted-foreground min-w-0 flex-1 truncate px-3 text-xs font-medium">
 						{m.common.playlists}
@@ -560,8 +560,9 @@ function RailItems({ open }: { open: boolean }) {
 							/>
 						}
 					>
-						{/* The icons' cover takes the row's width, which a scrollbar that is always shown narrows. */}
-						<span className={cn("relative shrink-0", !open && "w-full")}>
+						{/* The icons' cover takes the row's width, which a scrollbar that is always shown narrows. Capped
+						    at what it ends up with, or it would start as wide as the rail still is while that closes. */}
+						<span className={cn("relative shrink-0", !open && "w-full max-w-9.75")}>
 							<Artwork src={entityArtwork(playlist)} className={cn("rounded-sm", open ? "size-8" : "w-full")} />
 							{!open && playing && (
 								<span className="bg-background/70 absolute inset-0 flex items-center justify-center rounded-sm">
