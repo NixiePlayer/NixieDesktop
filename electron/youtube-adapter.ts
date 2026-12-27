@@ -265,11 +265,26 @@ function playlistItemIdFrom(node: UnknownRecord): string | undefined {
  */
 function playlistAuthor(node: UnknownRecord): string | undefined {
 	if (record(node.author)) return firstString(node.author, "name");
-	const subtitle = record(node.subtitle) && Array.isArray(node.subtitle.runs) ? node.subtitle.runs.filter(record) : [];
-	const linked = [...flexRuns(node), ...subtitle].find((run) =>
-		firstString(endpointPayload(run) ?? {}, "browseId")?.startsWith("UC")
-	);
+	const linked = bylineRuns(node).find((run) => firstString(endpointPayload(run) ?? {}, "browseId")?.startsWith("UC"));
 	return linked && text(linked);
+}
+
+/**
+ * How many songs a playlist holds, where its byline says so. `youtubei.js` looks for the English word
+ * alone and keeps it beside the number, so the run is read here in every language the app asks in.
+ */
+function playlistCount(node: UnknownRecord): number | undefined {
+	for (const run of bylineRuns(node)) {
+		const count = /^(\d[\d.,\s]*)(?:songs?|tracks?|bran[oi]|tracc(?:ia|e))$/i.exec(text(run)?.trim() ?? "")?.[1];
+		if (count) return Number(count.replace(/\D/g, "")) || undefined;
+	}
+}
+
+/** What a playlist says under its title, as a row, whose first column is the title, or as a tile. */
+function bylineRuns(node: UnknownRecord): UnknownRecord[] {
+	const subtitle = record(node.subtitle) && Array.isArray(node.subtitle.runs) ? node.subtitle.runs.filter(record) : [];
+	const columns = Array.isArray(node.flex_columns) ? node.flex_columns.slice(1) : [];
+	return [...flexRuns({ flex_columns: columns }), ...subtitle];
 }
 
 /** The subtitle runs of a row, flattened: every column upstream splits its byline across. */
@@ -1759,7 +1774,7 @@ export function extractEntities(
 					title: auto?.title ?? title,
 					artworkUrl: artwork,
 					author: playlistAuthor(node),
-					itemCount: numberValue(firstString(node, "item_count", "song_count")) || undefined,
+					itemCount: numberValue(firstString(node, "item_count", "song_count")) || playlistCount(node),
 					pinned: hasBadge(node, "KEEP") || undefined,
 				};
 				items.push(playlist);

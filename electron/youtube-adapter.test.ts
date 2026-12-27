@@ -1005,6 +1005,41 @@ describe("entity extraction", () => {
 		]);
 	});
 
+	it("counts a playlist's songs from its byline, in either language", () => {
+		const tile = (id: string, ...runs: string[]) => ({
+			id,
+			item_type: "playlist",
+			title: id,
+			subtitle: { runs: runs.map((run) => ({ text: run })) },
+		});
+		const library = {
+			contents: [
+				tile("VLPL1", "Edoardo", " • ", "85 songs"),
+				tile("VLPL2", "Edoardo", " • ", "1 song"),
+				tile("VLPL3", "Edoardo", " • ", "1.234 brani"),
+				tile("VLPL4", "Edoardo", " • ", "1\u00a0brano"),
+				tile("VLPL5", "100 brani per te", " • ", "2.1M views"),
+				{
+					id: "VLPL6",
+					item_type: "playlist",
+					title: "A row",
+					flex_columns: [
+						{ title: { runs: [{ text: "12 songs" }] } },
+						{ title: { runs: [{ text: "Edoardo" }, { text: " • " }, { text: "40 songs" }] } },
+					],
+				},
+			],
+		};
+		expect(extractEntities(library, identity).map((item) => "itemCount" in item && item.itemCount)).toEqual([
+			85,
+			1,
+			1234,
+			1,
+			undefined,
+			40,
+		]);
+	});
+
 	it("marks a pinned playlist from the badge a library tile holds unresolved", () => {
 		const keep = [{ type: "MusicInlineBadge", icon_type: "KEEP" }];
 		const library = {
