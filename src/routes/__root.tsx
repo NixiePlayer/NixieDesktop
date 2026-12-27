@@ -104,7 +104,8 @@ function RootComponent() {
 
 	return (
 		<PlayerProvider>
-			<TooltipProvider>
+			{/* No grace period: a tip left and come back to waits its delay again. */}
+			<TooltipProvider timeout={0}>
 				{auth &&
 					(auth.status === "authenticated" ? (
 						<AppShell auth={auth} onAuthChange={changeAuth} />

@@ -279,7 +279,8 @@ function TopBar({
 			    cannot be measured from here and the padding is fixed. Windows and Linux draw the controls
 			    into the page, and window-controls-inset clears them from whichever edge they sit on. */}
 			<div className="mac:pl-20 flex flex-1 items-center gap-1">
-				<Tooltip>
+				{/* The tip hangs over the way down to the rail, so it must not stay open under the pointer. */}
+				<Tooltip disableHoverablePopup>
 					<TooltipTrigger
 						// For who stops on the button, not for a pointer on its way to a click.
 						delay={600}
@@ -299,7 +300,8 @@ function TopBar({
 					>
 						{navOpen ? <PanelLeft /> : <PanelLeftOpen />}
 					</TooltipTrigger>
-					<TooltipContent side="bottom">
+					{/* No fade out: a pointer back during one reopens the tip at once, without the delay. */}
+					<TooltipContent side="bottom" className="data-closed:animate-none!">
 						{navOpen ? m.shell.collapseSidebar : m.shell.expandSidebar}
 						<Kbd>{isMac ? "⌘B" : "Ctrl+B"}</Kbd>
 					</TooltipContent>
