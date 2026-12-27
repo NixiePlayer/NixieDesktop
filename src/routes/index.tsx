@@ -244,10 +244,12 @@ function HomePending() {
 					<Skeleton className="size-12 rounded-full" />
 					<Skeleton className="h-8 w-64" />
 				</div>
-				<div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-					{Array.from({ length: 6 }, (_, index) => (
-						<Skeleton key={index} className="h-14 rounded-md" />
-					))}
+				<div className="@container">
+					<div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @2xl:grid-cols-3">
+						{Array.from({ length: 6 }, (_, index) => (
+							<Skeleton key={index} className="h-14 rounded-md" />
+						))}
+					</div>
 				</div>
 			</div>
 			<HomeShelfSkeleton />
@@ -374,10 +376,12 @@ function HomePage() {
 						{/* The first shelf renders without a header of its own, so this is where its More lives. */}
 						<BrowseAction target={first.more} />
 					</header>
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-						{promoted.map((item, index) => (
-							<QuickTile key={`${entityKey(item)}-${index}`} item={item} queue={firstQueue} context={firstContext} />
-						))}
+					<div className="@container">
+						<div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @2xl:grid-cols-3">
+							{promoted.map((item, index) => (
+								<QuickTile key={`${entityKey(item)}-${index}`} item={item} queue={firstQueue} context={firstContext} />
+							))}
+						</div>
 					</div>
 				</section>
 
