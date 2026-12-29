@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateAccountChoice, validateLinkedAccount } from "./validation";
+import { validateAccountChoice, validateLinkedAccount, validateMusicCommand } from "./validation";
 
 describe("validateLinkedAccount", () => {
 	it("accepts a legacy browser link only when source is absent", () => {
@@ -23,6 +23,16 @@ describe("validateLinkedAccount", () => {
 			expect(() => validateLinkedAccount({ ...link, pageId })).toThrow("Invalid linked account");
 		}
 	});
+});
+
+describe("validateMusicCommand", () => {
+	it("accepts an empty description, which is a playlist without one", () => {
+		const update = { type: "playlist-update", playlistId: "VLPLone", title: "One", description: "" };
+		expect(() => validateMusicCommand(update)).not.toThrow();
+		expect(() => validateMusicCommand({ ...update, title: "" })).toThrow();
+		expect(() => validateMusicCommand({ ...update, description: "x".repeat(5001) })).toThrow();
+	});
+
 });
 
 describe("validateAccountChoice", () => {

@@ -220,7 +220,8 @@ export function validateMusicCommand(value: unknown): asserts value is MusicComm
 			if (
 				!validId(value.playlistId) ||
 				!boundedString(value.title, 150, true) ||
-				!boundedString(value.description, 5000, true) ||
+				// Empty is how a playlist has no description, and how one is taken off.
+				(value.description !== "" && !boundedString(value.description, 5000, true)) ||
 				!validPrivacy(value.privacy, true) ||
 				(value.title === undefined && value.description === undefined && value.privacy === undefined)
 			) {
