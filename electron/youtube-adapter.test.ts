@@ -402,6 +402,20 @@ describe("Explore shelves", () => {
 		expect(exploreTitle({ type: "MusicImmersiveHeader", title: "Moods & genres" })).toBe("Moods & genres");
 	});
 
+	it("keeps a destination's untitled grid under the page's own name", () => {
+		// An artist's "More" behind Albums or Singles & EPs: one grid that states no title at all, since the
+		// response's header is the only thing naming the page.
+		const discography = [
+			{ type: "Grid", items: [{ type: "MusicTwoRowItem", id: "album-one", item_type: "album", title: "Dookie" }] },
+		];
+		const header = { type: "MusicHeader", title: "Green Day" };
+		expect(extractExploreData(discography, identity, false, header).sections).toMatchObject([
+			{ type: "media", title: "Green Day", layout: "cards", items: [{ id: "album-one" }] },
+		]);
+		// The landing's sections each name themselves, so one that does not is still nothing to draw.
+		expect(extractExploreData(discography, identity, true, header).sections).toEqual([]);
+	});
+
 	it("leaves the root flat fallback available when no structured containers survive", async () => {
 		const execute = vi.fn().mockResolvedValue({
 			contents: {

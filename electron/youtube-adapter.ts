@@ -1406,17 +1406,19 @@ const shelfTypes = ["Grid", "MusicCarouselShelf", "MusicShelf", "MusicPlaylistSh
  * One shelf of a structured page, whatever container upstream drew it in. Home and Explore read their
  * shelves through this, since the fields are the same and only Explore's navigation shelves and its
  * landing promotion sit outside it. Videos are skipped, so a video-only shelf comes back with nothing
- * in it and is dropped by the same branch that has always dropped an empty one.
+ * in it and is dropped by the same branch that has always dropped an empty one. `untitled` names a shelf
+ * that states no title, which is otherwise dropped too.
  */
 function mediaSection(
 	section: UnknownRecord,
 	contents: UnknownRecord[],
 	registerArtwork: (url: string) => string,
-	keepListVideos = false
+	keepListVideos = false,
+	untitled?: string
 ): (MusicSection<MusicEntity> & { layout: "cards" | "ranked" }) | undefined {
 	const header = record(section.header) ? section.header : undefined;
 	// A carousel states its title in its header, while a MusicShelf and a Grid state it on the section.
-	const title = firstString(header ?? section, "title");
+	const title = firstString(header ?? section, "title") ?? untitled;
 	const ranked = contents.some((item) => item.type === "MusicResponsiveListItem");
 	// A chart row is a song whatever upstream types it: Explore's "Trending" is eighteen clips in
 	// twenty rows, so dropping them left two songs under a heading promising a chart. A shelf of
@@ -1479,7 +1481,8 @@ export function extractExploreData(
 			});
 			return;
 		}
-		const media = mediaSection(section, contents, registerArtwork, true);
+		// An artist's whole discography is one grid with no title of its own: only the page's header names it.
+		const media = mediaSection(section, contents, registerArtwork, true, landing ? undefined : pageTitle);
 		if (media) sections.push({ ...media, type: "media" });
 	});
 	if (landing) {
@@ -1506,7 +1509,7 @@ export function extractExploreData(
 		// The response's own header first, which is the only place a destination names itself. The
 		// contents are still walked behind it, since a page that states no header of its own may
 		// still carry one over its lead section.
-		title: exploreTitle([header, value]),
+		title: pageTitle,
 		shortcuts,
 		sections,
 		regions: regions.length ? regions : undefined,
@@ -1522,6 +1525,7 @@ export function extractExploreRegions(value: unknown): BrowseTarget[] {
 	const regions: BrowseTarget[] = [];
 	walk(value, (node) => {
 		if (node.type !== "MusicMultiSelectMenuItem") return;
+	const pageTitle = exploreTitle([header, value]);
 		const payload = endpointPayload(node);
 		const browseId = payload && firstString(payload, "browseId");
 		const title = firstString(node, "title");
