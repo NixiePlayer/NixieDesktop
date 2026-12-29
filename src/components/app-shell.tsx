@@ -1,4 +1,4 @@
-import { Link, Outlet, useNavigate, useRouter } from "@tanstack/react-router";
+import { Link, Outlet, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
 import {
 	ChevronLeft,
@@ -112,6 +112,8 @@ function useRailLabels() {
 
 export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (auth: AuthState) => void }) {
 	const [panel, setPanel] = useState<PanelTab | undefined>();
+	const [lyricsExpanded, setLyricsExpanded] = useState(false);
+	const page = useLocation({ select: (location) => location.href });
 	const searchRef = useRef<HTMLInputElement>(null);
 	const squeezed = !useRailLabels() && panel !== undefined;
 	const navOpen = useRailOpen(squeezed);
@@ -129,6 +131,15 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 		if (!squeezed) endSqueeze();
 	}, [squeezed]);
 
+	// The player bar's links and the history keys still work over the lyrics, and lead to a page under them.
+	useEffect(() => setLyricsExpanded(false), [page]);
+
+	const changePanel = (next: PanelTab | undefined) => {
+		setLyricsExpanded(false);
+		// Pressed over the window, the lyrics button goes back to the panel rather than closing both.
+		setPanel(lyricsExpanded ? (next ?? "lyrics") : next);
+	};
+
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
 			// The search accelerator is the platform's own and never both: Cmd is not a modifier a Windows
@@ -136,6 +147,7 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 			const accelerator = isMac ? event.metaKey : event.ctrlKey;
 			if (accelerator && event.key.toLowerCase() === "k") {
 				event.preventDefault();
+				setLyricsExpanded(false);
 				searchRef.current?.focus();
 				searchRef.current?.select();
 				return;
@@ -161,6 +173,9 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 				return;
 			}
 			const target = event.target as HTMLElement | null;
+
+			// An open menu or dialog has the key first.
+			if (event.key === "Escape" && !target?.closest('[role="dialog"], [role="menu"]')) setLyricsExpanded(false);
 
 			// Next and previous are menu accelerators on macOS, and there is no menu off it, so the page
 			// owns them there. A text field keeps Ctrl+Arrow, which is word navigation in one. The player
@@ -203,8 +218,14 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 				</main>
 				<SwipeArrow hint={swipe} />
 			</div>
-			<NowPanel tab={panel} onTabChange={setPanel} onClose={() => setPanel(undefined)} />
-			<PlayerBar panel={panel} onPanelChange={setPanel} />
+			<NowPanel
+				tab={panel}
+				expanded={lyricsExpanded}
+				onTabChange={setPanel}
+				onExpandedChange={setLyricsExpanded}
+				onClose={() => setPanel(undefined)}
+			/>
+			<PlayerBar panel={panel} onPanelChange={changePanel} />
 		</div>
 	);
 }

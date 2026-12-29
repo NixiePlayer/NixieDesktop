@@ -25,6 +25,8 @@ export const shell = {
 	lyrics: "Lyrics",
 	queue: "Queue",
 	closePanel: "Close panel",
+	expandLyrics: "Expand lyrics",
+	shrinkLyrics: "Shrink lyrics",
 	nothingPlaying: "Nothing playing",
 	startTrackForLyrics: "Start a track to see its synced lyrics.",
 	noLyrics: "No lyrics",

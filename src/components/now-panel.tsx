@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import { Play, X } from "lucide-react";
-import { memo, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Maximize2, Minimize2, Play, X } from "lucide-react";
+import { memo, type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import type { AudioEngine } from "#/lib/audio-engine";
 import { formatDuration } from "#/lib/format";
 import { useMessages } from "#/lib/i18n";
 import { heldLyrics, loadLyrics } from "#/lib/lyrics";
+import { useLyricsMorph } from "#/lib/lyrics-morph";
 import { useIsUnavailable } from "#/lib/unavailable";
 import { cn } from "#/lib/utils";
 import { usePlayback, usePlaybackPosition, usePlayer } from "#/player";
@@ -19,17 +20,27 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 
 export type PanelTab = "lyrics" | "queue";
 
+/**
+ * The lyrics and the queue beside the page. The lyrics also open over the window, everything but the
+ * player bar, drawn by the same elements so that they can travel there: see `useLyricsMorph`.
+ */
 export function NowPanel({
 	tab,
+	expanded,
 	onTabChange,
+	onExpandedChange,
 	onClose,
 }: {
 	tab?: PanelTab;
+	expanded: boolean;
 	onTabChange: (tab: PanelTab) => void;
+	onExpandedChange: (expanded: boolean) => void;
 	onClose: () => void;
 }) {
-	const scrollRef = useRef<HTMLDivElement>(null);
 	const m = useMessages();
+	const { full, moving, refs } = useLyricsMorph(expanded);
+	// On its way back the window still holds the lyrics, whatever the panel is about to show.
+	const shown = full ? "lyrics" : tab;
 	const [lyricsMounted, setLyricsMounted] = useState(tab === "lyrics");
 
 	useEffect(() => {
@@ -37,31 +48,121 @@ export function NowPanel({
 	}, [tab]);
 
 	return (
-		<aside className={cn("border-border bg-sidebar flex w-96 flex-col border-l", !tab && "hidden")}>
-			<div className="flex h-14 shrink-0 items-center justify-between px-3">
-				<Tabs value={tab ?? "lyrics"} onValueChange={(value) => onTabChange(value as PanelTab)}>
-					<TabsList variant="line">
-						<TabsTrigger value="lyrics">{m.shell.lyrics}</TabsTrigger>
-						<TabsTrigger value="queue">{m.shell.queue}</TabsTrigger>
-					</TabsList>
-				</Tabs>
-				<Button variant="ghost" size="icon-sm" aria-label={m.shell.closePanel} onClick={onClose}>
-					<X />
-				</Button>
-			</div>
-			<OverlayScroll viewportRef={scrollRef} className="min-h-0 flex-1" viewportClassName="px-3 pb-4">
-				{(lyricsMounted || tab === "lyrics") && (
-					<div hidden={tab !== "lyrics"}>
-						<LyricsPane active={tab === "lyrics"} scrollRef={scrollRef} />
+		<aside ref={refs.frame} className={cn("border-border bg-sidebar w-96 border-l", !shown && "hidden")}>
+			<div
+				ref={refs.layer}
+				className={cn("bg-sidebar flex flex-col", full ? "fixed inset-x-0 top-0 bottom-18 z-40" : "h-full")}
+			>
+				<div
+					ref={refs.header}
+					inert={full}
+					className={cn(
+						"bg-sidebar flex h-14 shrink-0 items-center justify-between px-3",
+						// Where the panel has it, over the lines that pass behind while it fades.
+						full && "absolute top-14 right-0 z-10 w-96 opacity-0"
+					)}
+				>
+					<Tabs value={shown ?? "lyrics"} onValueChange={(value) => onTabChange(value as PanelTab)}>
+						<TabsList variant="line">
+							<TabsTrigger value="lyrics">{m.shell.lyrics}</TabsTrigger>
+							<TabsTrigger value="queue">{m.shell.queue}</TabsTrigger>
+						</TabsList>
+					</Tabs>
+					<div className="flex items-center gap-1">
+						{shown === "lyrics" && (
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								aria-label={m.shell.expandLyrics}
+								onClick={() => onExpandedChange(true)}
+							>
+								<Maximize2 />
+							</Button>
+						)}
+						<Button variant="ghost" size="icon-sm" aria-label={m.shell.closePanel} onClick={onClose}>
+							<X />
+						</Button>
 					</div>
-				)}
-				{tab === "queue" && <QueuePane />}
-			</OverlayScroll>
+				</div>
+				{full && <ShrinkBar leaving={!expanded} onShrink={() => onExpandedChange(false)} />}
+				<OverlayScroll
+					viewportRef={refs.scroller}
+					className="min-h-0 flex-1"
+					viewportClassName={full ? "pt-14" : "px-3"}
+				>
+					{/* The column is transformed on its way, and this box keeps the scroller's length meanwhile. */}
+					<div>
+						<div
+							ref={refs.column}
+							className={cn(
+								"pb-4",
+								// The panel's own column, its border and padding taken off, so the lines wrap the same.
+								full && "mx-auto origin-top-left w-[calc(24rem-1px-1.5rem)] [zoom:clamp(1.5,100vw/640px,2.75)]"
+							)}
+						>
+							{(lyricsMounted || shown === "lyrics") && (
+								<div hidden={shown !== "lyrics"}>
+									<LyricsPane active={shown === "lyrics"} scrollRef={refs.scroller} moving={moving} />
+								</div>
+							)}
+							{shown === "queue" && <QueuePane />}
+						</div>
+					</div>
+				</OverlayScroll>
+			</div>
 		</aside>
 	);
 }
 
-function LyricsPane({ active, scrollRef }: { active: boolean; scrollRef: RefObject<HTMLDivElement | null> }) {
+const CONTROLS_IDLE_MS = 2500;
+
+/** The top of the window's lyrics: a handle for moving the window, and the way back, there while the mouse moves. */
+function ShrinkBar({ leaving, onShrink }: { leaving: boolean; onShrink: () => void }) {
+	const m = useMessages();
+	const [awake, setAwake] = useState(true);
+
+	useEffect(() => {
+		let idle = setTimeout(() => setAwake(false), CONTROLS_IDLE_MS);
+		const wake = () => {
+			clearTimeout(idle);
+			setAwake(true);
+			idle = setTimeout(() => setAwake(false), CONTROLS_IDLE_MS);
+		};
+		window.addEventListener("pointermove", wake);
+		return () => {
+			clearTimeout(idle);
+			window.removeEventListener("pointermove", wake);
+		};
+	}, []);
+
+	return (
+		<div className="drag-region window-controls-inset absolute inset-x-0 top-0 z-10 flex h-14 items-center justify-end">
+			<Button
+				variant="ghost"
+				size="icon-sm"
+				aria-label={m.shell.shrinkLyrics}
+				className={cn(
+					"transition-opacity duration-300 focus-visible:opacity-100",
+					leaving || !awake ? "opacity-0" : "opacity-100",
+					!leaving && "hover:opacity-100"
+				)}
+				onClick={onShrink}
+			>
+				<Minimize2 />
+			</Button>
+		</div>
+	);
+}
+
+function LyricsPane({
+	active,
+	scrollRef,
+	moving,
+}: {
+	active: boolean;
+	scrollRef: RefObject<HTMLDivElement | null>;
+	moving: RefObject<boolean>;
+}) {
 	const engine = usePlayer();
 	const { playback } = usePlayback();
 	const m = useMessages();
@@ -88,10 +189,10 @@ function LyricsPane({ active, scrollRef }: { active: boolean; scrollRef: RefObje
 	}, [track]);
 
 	useEffect(() => {
-		if (!active) return;
+		if (!active || moving.current) return;
 		if (activeLine < 0) scrollRef.current?.scrollTo({ top: 0 });
 		else scrollRef.current?.querySelector("[data-current]")?.scrollIntoView({ block: "center", behavior: "smooth" });
-	}, [active, activeLine, scrollRef]);
+	}, [active, activeLine, scrollRef, moving]);
 
 	if (!track) return <Empty title={m.shell.nothingPlaying} body={m.shell.startTrackForLyrics} />;
 	if (track.episode) return <Empty title={m.shell.noLyrics} body={m.shell.episodeHasNoLyrics} />;

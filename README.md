@@ -154,6 +154,7 @@ Now Playing in Control Center. It is a desktop app, not a web page in a frame.
 - Time-synced when a source has them, plain text when it does not, and an explicit
   "instrumental" when the track has none to find.
 - Click any line to seek to it.
+- Open them over the whole window, in larger type, and back.
 - Lyric requests carry no cookie and identify neither you nor the account, except to
   YouTube Music, which is asked over the session already streaming the audio.
 

@@ -26,6 +26,8 @@ export const shell: typeof en = {
 	lyrics: "Testo",
 	queue: "Coda",
 	closePanel: "Chiudi pannello",
+	expandLyrics: "Espandi testo",
+	shrinkLyrics: "Riduci testo",
 	nothingPlaying: "Niente in riproduzione",
 	startTrackForLyrics: "Avvia un brano per vederne il testo sincronizzato.",
 	noLyrics: "Nessun testo",
