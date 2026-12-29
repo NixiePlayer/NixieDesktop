@@ -14,6 +14,7 @@ import { formatTotalDuration } from "#/lib/format";
 import { useMessages } from "#/lib/i18n";
 import { invalidatePages } from "#/lib/invalidate";
 import { updatePlaylist } from "#/lib/library";
+import type { PlaylistCover } from "#/lib/playlist-cover";
 import { usePlayer } from "#/player";
 import type { MusicCommand, MusicEntity, Playlist, PlaylistItem } from "#/shared/contracts";
 import { autoPlaylist, isPlaylist, isPlaylistItem, isTrack } from "#/shared/entities";
@@ -107,6 +108,7 @@ function PlaylistPage() {
 	const [description, setDescription] = useState(header?.description ?? "");
 	// Undefined for a playlist the account does not own, which is also the one it cannot edit.
 	const [privacy, setPrivacy] = useState(header?.privacy);
+	const [cover, setCover] = useState(header?.artworkUrl);
 	// Liked music and episodes for later: upstream draws no cover for either and names nobody behind them.
 	const auto = autoPlaylist(id, m);
 	// Nobody edits an auto playlist, so its words are the dictionary's rather than the English ones the
@@ -136,12 +138,14 @@ function PlaylistPage() {
 	// apply an edit a beat late, and a refetch answered before it lands would put the old order back
 	// under the reader, over the optimistic rows. Leaving is late enough, and the next visit loads fresh.
 	const edited = useRef(false);
-	useEffect(
-		() => () => {
+	const left = useRef(false);
+	useEffect(() => {
+		left.current = false;
+		return () => {
+			left.current = true;
 			if (edited.current) void invalidatePages({ routeId: "/playlist/$id", id });
-		},
-		[id]
-	);
+		};
+	}, [id]);
 
 	const mutate = async (next: PlaylistItem[], command: MusicCommand) => {
 		const previous = items;
@@ -156,6 +160,30 @@ function PlaylistPage() {
 			setItems(previous);
 			toast.add({ title: m.menu.changeRolledBack, description: m.menu.updateRejected, type: "error" });
 		}
+	};
+
+	const drawCover = (artworkUrl: string | undefined) => {
+		setCover(artworkUrl);
+		// The rail draws it too.
+		updatePlaylist(id, { artworkUrl });
+	};
+
+	const saveCover = async (next: PlaylistCover | null) => {
+		try {
+			await window.nixie?.music.command({ type: "playlist-cover", playlistId: id, image: next?.image });
+		} catch {
+			drawCover(cover);
+			toast.add({ title: m.menu.changeRolledBack, description: m.menu.coverRejected, type: "error" });
+			return;
+		}
+		edited.current = true;
+		// An upload takes seconds, so the page may have been left with the old cover still in its copy.
+		if (left.current) void invalidatePages({ routeId: "/playlist/$id", id });
+		void invalidatePages({ routeId: "/library" });
+		if (next) return;
+		// Only upstream knows the picture it draws in place of the one taken off.
+		const fresh = await queryMusic({ type: "playlist", id }).catch(() => undefined);
+		drawCover(fresh?.items.find((item): item is Playlist => isPlaylist(item) && item.id === id)?.artworkUrl);
 	};
 
 	const move = (index: number, offset: -1 | 1) => {
@@ -196,7 +224,7 @@ function PlaylistPage() {
 						</span>
 					</span>
 				}
-				artworkUrl={auto?.artworkUrl ?? header?.artworkUrl ?? tracks[0]?.artworkUrl}
+				artworkUrl={auto?.artworkUrl ?? cover ?? tracks[0]?.artworkUrl}
 				actions={
 					<>
 						<Button disabled={!tracks[0]} onClick={() => tracks[0] && void engine.play(tracks[0], tracks, context)}>
@@ -226,12 +254,14 @@ function PlaylistPage() {
 							<EditPlaylistDialog
 								title={title}
 								description={description}
+								artworkUrl={cover ?? tracks[0]?.artworkUrl}
 								privacy={privacy}
-								onSave={(nextTitle, nextDescription, nextPrivacy) => {
+								onSave={(nextTitle, nextDescription, nextPrivacy, nextCover) => {
 									const previous = { title, description, privacy };
 									setTitle(nextTitle);
 									setDescription(nextDescription);
 									setPrivacy(nextPrivacy);
+									if (nextCover) drawCover(nextCover.preview);
 									// The navigation rail names it too, and reads that name out of the store.
 									updatePlaylist(id, { title: nextTitle, description: nextDescription, privacy: nextPrivacy });
 									void window.nixie?.music
@@ -259,7 +289,9 @@ function PlaylistPage() {
 													type: "error",
 												});
 											}
-										);
+										)
+										// One edit after the other, since both rewrite the same playlist upstream.
+										.then(() => (nextCover === undefined ? undefined : saveCover(nextCover)));
 								}}
 							/>
 						)}

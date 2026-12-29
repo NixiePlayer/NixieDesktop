@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdir, rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Innertube, Parser, UniversalCache, YTMusic, YTNodes } from "youtubei.js";
@@ -62,6 +62,9 @@ type Continuable = { has_continuation?: boolean; getContinuation?: () => Promise
  * is also what leaving `params` off means, so only the one value is ever sent.
  */
 const COLLABORATION_PARAMS = "KAE%3D";
+const YT_MUSIC = "https://music.youtube.com";
+/** Which of a playlist's pictures upstream's own "Edit thumbnail" dialog sets and removes, verbatim. */
+const COVER_KEY = { type: "PLAYLIST_IMAGE_TYPE_CUSTOM_THUMBNAIL", name: "studio_square_thumbnail" };
 
 /**
  * youtubei.js reports every node it could not place by printing that node whole, tracking params,
@@ -156,7 +159,12 @@ function largestThumbnail(value: UnknownRecord): { url: string; width?: number; 
 	for (const candidate of candidates) {
 		if (!Array.isArray(candidate)) continue;
 		const images = candidate.filter((item) => record(item) && typeof item.url === "string");
-		const largest = images.at(-1);
+		// By width, since the parser sorts some lists down and leaves others going up. An untold width keeps
+		// upstream's own order, where the last is the largest.
+		const largest = images.reduce(
+			(best, item) => (Number(item.width ?? 0) >= Number(best?.width ?? 0) ? item : best),
+			images[0]
+		);
 		if (largest) return largest as { url: string; width?: number; height?: number };
 	}
 }
@@ -916,6 +924,22 @@ export class YouTubeAdapter {
 				if (!result.success) throw new Error("YouTube Music refused to delete the playlist");
 				break;
 			}
+			case "playlist-cover": {
+				const { data } = await this.#editPlaylist(client, request.playlistId, [
+					request.image
+						? {
+								action: "ACTION_SET_CUSTOM_THUMBNAIL",
+								addedCustomThumbnail: {
+									imageKey: COVER_KEY,
+									playlistScottyEncryptedBlobId: await this.#uploadCover(client, request.image),
+								},
+							}
+						: { action: "ACTION_REMOVE_CUSTOM_THUMBNAIL", deletedCustomThumbnail: COVER_KEY },
+				]);
+				// Refused with a 200: an account with no verified phone number uploads fine and is turned down here.
+				if (!record(data) || data.status !== "STATUS_SUCCEEDED") throw new Error("YouTube Music refused the cover");
+				break;
+			}
 			case "account-setting": {
 				// Only an endpoint a read handed out is ever sent, so a key that was never read, or one
 				// read before a sign-out cleared the map, refuses rather than guessing a payload.
@@ -1183,12 +1207,55 @@ export class YouTubeAdapter {
 	 * and it is addressed by the playlist's own id, which is the browse id this app holds without the
 	 * `VL` that prefixes it.
 	 */
-	async #editPlaylist(client: Innertube, playlistId: string, actions: Record<string, string>[]) {
-		await client.actions.execute("/browse/edit_playlist", {
+	async #editPlaylist(client: Innertube, playlistId: string, actions: Record<string, unknown>[]) {
+		return client.actions.execute("/browse/edit_playlist", {
 			playlistId: playlistId.replace(/^VL/, ""),
 			actions,
 			client: "YTMUSIC",
 		});
+	}
+
+	/**
+	 * Hands a cover to the upload endpoint YouTube Music's own dialog uses and answers the id an edit then
+	 * attaches it by. The endpoint sits outside InnerTube, so youtubei.js signs nothing on the way to it, and
+	 * its own signature would be refused anyway: that one is made for `www.youtube.com`.
+	 */
+	async #uploadCover(client: Innertube, image: Uint8Array): Promise<string> {
+		const cookie = this.#cookie ?? "";
+		const sapisid = /(?:^|; )(?:SAPISID|__Secure-3PAPISID)=([^;]+)/.exec(cookie)?.[1];
+		if (!sapisid) throw new Error("Not signed in");
+		const seconds = Math.floor(Date.now() / 1000);
+		const hash = createHash("sha1").update(`${seconds} ${sapisid} ${YT_MUSIC}`).digest("hex");
+		const { pageId } = await this.#getSessionOptions();
+		const headers = {
+			"Authorization": `SAPISIDHASH ${seconds}_${hash}`,
+			"Cookie": cookie,
+			"X-Goog-AuthUser": String(client.session.account_index),
+			...(pageId ? { "X-Goog-PageId": pageId } : {}),
+		};
+		const started = await client.session.http.fetch("/playlist_image_upload/playlist_custom_thumbnail", {
+			baseURL: YT_MUSIC,
+			method: "POST",
+			headers: {
+				...headers,
+				"X-Goog-Upload-Protocol": "resumable",
+				"X-Goog-Upload-Command": "start",
+				"X-Goog-Upload-Header-Content-Length": String(image.length),
+			},
+		});
+		const target = new URL(started.headers.get("x-goog-upload-url") ?? "", YT_MUSIC);
+		// The session's cookies go with the image, so they go nowhere but where the upload was opened.
+		if (target.origin !== YT_MUSIC || !target.search) throw new Error("The upload names no target");
+		const sent = await client.session.http.fetch(target, {
+			baseURL: YT_MUSIC,
+			method: "POST",
+			headers: { ...headers, "X-Goog-Upload-Command": "upload, finalize", "X-Goog-Upload-Offset": "0" },
+			body: image as Uint8Array<ArrayBuffer>,
+		});
+		const answer: unknown = await sent.json();
+		const blobId = record(answer) ? firstString(answer, "encryptedBlobId") : undefined;
+		if (!blobId) throw new Error("The upload answered no image");
+		return blobId;
 	}
 
 	/**
@@ -1457,6 +1524,7 @@ export function extractExploreData(
 	const shortcuts: BrowseTarget[] = [];
 	const sections: ExploreSection[] = [];
 	let navigationIndex = 0;
+	const pageTitle = exploreTitle([header, value]);
 	walk(value, (section) => {
 		if (!shelfTypes.includes(String(section.type))) return;
 		const contents = sectionContents(section);
@@ -1525,7 +1593,6 @@ export function extractExploreRegions(value: unknown): BrowseTarget[] {
 	const regions: BrowseTarget[] = [];
 	walk(value, (node) => {
 		if (node.type !== "MusicMultiSelectMenuItem") return;
-	const pageTitle = exploreTitle([header, value]);
 		const payload = endpointPayload(node);
 		const browseId = payload && firstString(payload, "browseId");
 		const title = firstString(node, "title");

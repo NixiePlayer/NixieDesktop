@@ -460,6 +460,8 @@ export type MusicCommand =
 			afterItemId?: RemoteId;
 	  }
 	| { type: "playlist-delete"; playlistId: RemoteId }
+	/** Gives a playlist a cover of its own, a square JPEG, or without one takes that cover off again. */
+	| { type: "playlist-cover"; playlistId: RemoteId; image?: Uint8Array }
 	/** Writes one YouTube Music account setting, which applies to every device signed in. */
 	| { type: "account-setting"; key: AccountSettingKey; enabled: boolean };
 

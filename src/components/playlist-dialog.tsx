@@ -1,11 +1,13 @@
-import { Globe, Link2, Lock, Pencil, Plus } from "lucide-react";
-import { useState } from "react";
+import { Globe, ImageUp, Link2, Lock, Pencil, Plus } from "lucide-react";
+import { useRef, useState } from "react";
 import { useMessages } from "#/lib/i18n";
 import { invalidatePages } from "#/lib/invalidate";
 import { addPlaylist } from "#/lib/library";
+import { type PlaylistCover, readCover } from "#/lib/playlist-cover";
 import type { Playlist, PlaylistPrivacy } from "#/shared/contracts";
 import { emptyPlaylistArtwork } from "#/shared/entities";
 import type { Messages } from "#/shared/i18n";
+import { Artwork } from "./media";
 import { Button } from "./ui/button";
 import {
 	Dialog,
@@ -239,27 +241,35 @@ export function NewPlaylistDialog({
 export function EditPlaylistDialog({
 	title,
 	description,
+	artworkUrl,
 	privacy,
 	onSave,
 }: {
 	title: string;
 	description: string;
+	artworkUrl?: string;
 	/** Stated only for a playlist the account owns, which is also the only one whose privacy it can set. */
 	privacy?: PlaylistPrivacy;
-	onSave: (title: string, description: string, privacy?: PlaylistPrivacy) => void;
+	/** `cover` is null for the one upstream draws by itself, and undefined where it was left alone. */
+	onSave: (title: string, description: string, privacy?: PlaylistPrivacy, cover?: PlaylistCover | null) => void;
 }) {
 	const m = useMessages();
 	const [open, setOpen] = useState(false);
 	const [nextPrivacy, setNextPrivacy] = useState(privacy);
+	const [cover, setCover] = useState<PlaylistCover | null>();
+	const fileRef = useRef<HTMLInputElement>(null);
 
 	return (
 		<Dialog
 			open={open}
 			onOpenChange={(next) => {
 				setOpen(next);
-				// The fields are uncontrolled and remount on close, so the select goes back with them
-				// rather than holding a choice the cancelled edit never saved.
-				if (!next) setNextPrivacy(privacy);
+				// The fields are uncontrolled and remount on close, so the select and the cover go back with
+				// them rather than holding a choice the cancelled edit never saved.
+				if (!next) {
+					setNextPrivacy(privacy);
+					setCover(undefined);
+				}
 			}}
 		>
 			<DialogTrigger render={<Button variant="outline" />}>
@@ -275,11 +285,48 @@ export function EditPlaylistDialog({
 					onSubmit={(event) => {
 						event.preventDefault();
 						const next = readForm(event.currentTarget);
-						onSave(next.title, next.description, nextPrivacy);
+						onSave(next.title, next.description, nextPrivacy, cover);
 						setOpen(false);
+						setCover(undefined);
 					}}
 				>
 					<FieldGroup>
+						<div role="group" aria-label={m.menu.cover} className="flex items-center gap-4">
+							<Artwork src={cover === null ? undefined : (cover?.preview ?? artworkUrl)} className="size-24" />
+							<div className="flex flex-col gap-2">
+								<div className="flex gap-2">
+									<Button type="button" variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
+										<ImageUp data-icon="inline-start" />
+										{m.menu.chooseCover}
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										disabled={cover === null}
+										onClick={() => setCover(null)}
+									>
+										{m.menu.removeCover}
+									</Button>
+								</div>
+								<FieldDescription>{m.menu.coverHint}</FieldDescription>
+							</div>
+							<input
+								ref={fileRef}
+								type="file"
+								accept="image/*"
+								hidden
+								onChange={(event) => {
+									const [file] = event.currentTarget.files ?? [];
+									// So the same file can be picked again after a removal.
+									event.currentTarget.value = "";
+									if (!file) return;
+									void readCover(file).then(setCover, () =>
+										toast.add({ title: m.menu.coverUnreadable, type: "error" })
+									);
+								}}
+							/>
+						</div>
 						<Field>
 							<FieldLabel id="playlist-title-label">{m.menu.name}</FieldLabel>
 							<Input

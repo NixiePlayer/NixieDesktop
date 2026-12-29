@@ -163,8 +163,8 @@ Now Playing in Control Center. It is a desktop app, not a web page in a frame.
 - Explore, including charts per country.
 - Search with live suggestions, and filters for songs, albums, artists and playlists.
 - Album, artist and playlist pages.
-- Create, rename, describe, reorder, edit privacy on and delete playlists. Add and remove
-  tracks. Like, dislike, save to library, subscribe to artists.
+- Create, rename, describe, reorder, edit privacy on and delete playlists, and set their
+  cover. Add and remove tracks. Like, dislike, save to library, subscribe to artists.
 
 **Desktop integration**
 

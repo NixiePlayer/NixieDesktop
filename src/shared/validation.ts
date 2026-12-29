@@ -37,6 +37,7 @@ const commandTypes = new Set([
 	"playlist-remove",
 	"playlist-reorder",
 	"playlist-delete",
+	"playlist-cover",
 	"account-setting",
 ]);
 /** Only what Nixie draws a switch for. A key outside this set names an endpoint main never held. */
@@ -69,6 +70,17 @@ function validPrivacy(value: unknown, optional = false): value is PlaylistPrivac
 
 function validIds(value: unknown) {
 	return Array.isArray(value) && value.length > 0 && value.length <= 100 && value.every((item) => validId(item));
+}
+
+/** A JPEG of the size `squareCover` draws. The bytes leave for YouTube as they are, so nothing else passes. */
+function validCover(value: unknown) {
+	return (
+		value instanceof Uint8Array &&
+		value.length <= 4 * 1024 * 1024 &&
+		value[0] === 0xff &&
+		value[1] === 0xd8 &&
+		value[2] === 0xff
+	);
 }
 
 function optionalString(value: unknown, maximum: number) {
@@ -246,6 +258,11 @@ export function validateMusicCommand(value: unknown): asserts value is MusicComm
 			break;
 		case "playlist-delete":
 			if (!validId(value.playlistId)) throw new TypeError("Invalid playlist deletion");
+			break;
+		case "playlist-cover":
+			if (!validId(value.playlistId) || (value.image !== undefined && !validCover(value.image))) {
+				throw new TypeError("Invalid playlist cover");
+			}
 			break;
 		case "account-setting":
 			if (!accountSettingKeys.includes(String(value.key)) || typeof value.enabled !== "boolean") {

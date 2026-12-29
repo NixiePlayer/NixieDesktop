@@ -55,6 +55,13 @@ export const menu: typeof en = {
 	editDetails: "Modifica dettagli",
 	editPlaylist: "Modifica playlist",
 	editPlaylistDescription: "Le modifiche vengono sincronizzate con YouTube Music.",
+	cover: "Copertina",
+	chooseCover: "Scegli immagine",
+	removeCover: "Rimuovi",
+	coverHint: "Viene ritagliata in un quadrato.",
+	coverUnreadable: "Impossibile leggere questa immagine",
+	coverRejected:
+		"YouTube Music ha rifiutato la copertina. Può richiedere un numero di telefono verificato sull'account.",
 	saveChanges: "Salva modifiche",
 	playlistUpdated: "Playlist aggiornata",
 	changeLanded: "La modifica è ora su YouTube Music.",

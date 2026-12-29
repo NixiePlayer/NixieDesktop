@@ -33,6 +33,19 @@ describe("validateMusicCommand", () => {
 		expect(() => validateMusicCommand({ ...update, description: "x".repeat(5001) })).toThrow();
 	});
 
+	it("accepts a playlist cover only as a JPEG of a sane size, or as none at all", () => {
+		const cover = { type: "playlist-cover", playlistId: "VLPLone" };
+		const jpeg = (length: number) => {
+			const bytes = new Uint8Array(length);
+			bytes.set([0xff, 0xd8, 0xff]);
+			return bytes;
+		};
+		expect(() => validateMusicCommand(cover)).not.toThrow();
+		expect(() => validateMusicCommand({ ...cover, image: jpeg(1024) })).not.toThrow();
+		for (const image of [null, "data:image/jpeg;base64,", new Uint8Array(8), jpeg(4 * 1024 * 1024 + 1)]) {
+			expect(() => validateMusicCommand({ ...cover, image })).toThrow("Invalid playlist cover");
+		}
+	});
 });
 
 describe("validateAccountChoice", () => {

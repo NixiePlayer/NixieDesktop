@@ -1370,6 +1370,16 @@ describe("playlist header", () => {
 		});
 	});
 
+	it("takes the widest cover, whichever end youtubei.js sorted it to", () => {
+		// A custom cover's address is signed for one size, so unlike any other it cannot be asked for larger.
+		const contents = [544, 226, 60].map((width) => ({ url: `https://i.ytimg.com/${width}?rs=signed`, width }));
+		const header = { ...source.header, thumbnail: { type: "MusicThumbnail", contents } };
+		expect(withPlaylistHeader("VLPLcool", { header }, [], (url) => url)[0]).toHaveProperty(
+			"artworkUrl",
+			"https://i.ytimg.com/544?rs=signed"
+		);
+	});
+
 	it("states no privacy for a playlist the account does not own", () => {
 		const items = withPlaylistHeader("VLPLcool", { header: source.header }, [], (url) => url);
 		expect(items[0]).toHaveProperty("privacy", undefined);

@@ -37,6 +37,7 @@ beforeEach(async () => {
 		};
 		sent.push(request);
 		const data = answer(request);
+		if (data instanceof Response) return data;
 		return data === undefined ? new Response("{}", { status: 401 }) : Response.json(data);
 	}) as typeof fetch;
 	// The player script is a download and an evaluation nothing here depends on.
@@ -514,5 +515,54 @@ describe("a library longer than one page", () => {
 		});
 		const { items } = await adapterFor().query({ type: "library", filter: "playlists" });
 		expect(items.map((item) => ("title" in item ? item.title : ""))).toEqual(["Songs and videos"]);
+	});
+});
+
+describe("a playlist's own cover", () => {
+	const UPLOAD = "/playlist_image_upload/playlist_custom_thumbnail";
+	const image = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]);
+	const opened = (url: string) => new Response("", { headers: { "x-goog-upload-url": url } });
+	/** The upload's two requests, then the edit that attaches what they answered. */
+	const answers = (status: string, target = `https://music.youtube.com${UPLOAD}?upload_id=one`) => {
+		answer = ({ path, headers }) => {
+			if (path !== UPLOAD) return { status };
+			return headers.get("x-goog-upload-command") === "start" ? opened(target) : { encryptedBlobId: "blob" };
+		};
+	};
+	const set = (adapter = adapterFor()) => adapter.command({ type: "playlist-cover", playlistId: "VLPLone", image });
+
+	it("uploads the image as the linked channel and attaches what the upload answered", async () => {
+		answers("STATUS_SUCCEEDED");
+		await set(adapterFor({ accountIndex: 1, pageId: BRAND }));
+		expect(sent.map(({ path }) => path)).toEqual([UPLOAD, UPLOAD, "/browse/edit_playlist"]);
+		for (const { headers } of sent.slice(0, 2)) {
+			expect(headers.get("origin")).toBe("https://music.youtube.com");
+			expect(headers.get("authorization")).toMatch(/^SAPISIDHASH \d+_[0-9a-f]{40}$/);
+			expect(headers.get("x-goog-authuser")).toBe("1");
+			expect(headers.get("x-goog-pageid")).toBe(BRAND);
+		}
+		expect(sent[2]?.body).toMatchObject({
+			playlistId: "PLone",
+			actions: [
+				{ action: "ACTION_SET_CUSTOM_THUMBNAIL", addedCustomThumbnail: { playlistScottyEncryptedBlobId: "blob" } },
+			],
+		});
+	});
+
+	it("takes the cover off without uploading anything", async () => {
+		answers("STATUS_SUCCEEDED");
+		await adapterFor().command({ type: "playlist-cover", playlistId: "VLPLone" });
+		expect(sent.map(({ body }) => body.actions)).toMatchObject([[{ action: "ACTION_REMOVE_CUSTOM_THUMBNAIL" }]]);
+	});
+
+	it("fails on an edit refused with a 200", async () => {
+		answers("STATUS_FAILED");
+		await expect(set()).rejects.toThrow("YouTube Music refused the cover");
+	});
+
+	it("sends the session nowhere else, whatever the upload names", async () => {
+		answers("STATUS_SUCCEEDED", "https://example.test/upload?upload_id=one");
+		await expect(set()).rejects.toThrow("The upload names no target");
+		expect(sent).toHaveLength(1);
 	});
 });

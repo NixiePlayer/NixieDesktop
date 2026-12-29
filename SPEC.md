@@ -74,6 +74,7 @@ It requires a YouTube Music Premium subscription, and refuses an account that ho
 
 - Create playlists with a title and optional description.
 - Edit playlist title and description.
+- Set a playlist cover from a local image, or go back to the one YouTube Music draws.
 - Add tracks to playlists.
 - Remove tracks from playlists.
 - Reorder playlist items.
