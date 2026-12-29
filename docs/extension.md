@@ -41,6 +41,8 @@ Nixie protects its saved pairing value through Electron `safeStorage`. On Linux,
 unlocked system keyring. Nixie refuses the insecure `basic_text` fallback.
 
 Signing out of YouTube returns an authenticated empty set, which clears the copied Nixie session.
+Nixie cannot tell a closed browser from a removed extension, so five minutes after the browser closes
+it clears the session too, and signs in again by itself once the browser is back.
 Resetting the pairing code or removing the extension makes refresh fail, which also clears the copied
 extension session. Signing out inside Nixie clears its session and linked-account record immediately.
 
@@ -58,6 +60,17 @@ The extension is unpacked, and the Windows app is currently unsigned.
 | Extension pull timed out | The pairing code is wrong, was reset, or the browser closed. Copy the current code again. |
 | Unlock a system keyring before pairing the extension | Linux has no secure keyring backend available. Start or unlock the desktop keyring and retry. |
 | Not signed in to music.youtube.com | That browser profile holds no YouTube session. Sign in there, and the row offers the pairing field by itself. |
+| Nixie goes back to the sign-in screen by itself | Open music.youtube.com in the linked browser. If it is signed out there too, the browser lost the session: see below. If it is signed in, check that the browser was not closed for more than five minutes. |
+
+### Brave signs out of YouTube
+
+Brave can lose a Google session a short time after sign-in, and Nixie follows it. Google binds its session
+to the device in recent Chromium versions, and Brave failed to renew that binding
+([brave-browser#61847](https://github.com/brave/brave-browser/issues/61847)). Brave 1.101.66 carries a fix,
+so update first. If it still happens, set both `brave://flags/#enable-standard-device-bound-session-google`
+and `brave://flags/#enable-standard-device-bound-session-credentials` to **Disabled**, restart Brave and
+sign in to YouTube again. That turns off a protection against stolen cookies, so set them back once
+Brave no longer needs it. Linking another browser avoids the problem as well.
 
 A running Chromium browser can lock its cookie database on Windows, which can hide it from Nixie's
 disk list. Nixie Link reads through the browser API and does not have that file-lock problem.

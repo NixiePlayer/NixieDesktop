@@ -26,6 +26,10 @@ const AUTH_CONTEXT = "nixie-link pull authentication v1\0";
 const ENCRYPTION_CONTEXT = "nixie-link cookie encryption v1\0";
 const BROWSERS = new Set(["Google Chrome", "Microsoft Edge", "Brave", "Vivaldi", "Opera", "Chromium", "Chrome"]);
 
+/** The two ways a pull ends with no answer: the socket went away, or it stayed and said nothing. */
+export const EXTENSION_DISCONNECTED = "Extension disconnected";
+export const EXTENSION_TIMED_OUT = "Extension pull timed out";
+
 interface Connection extends ExtensionConnection {
 	socket: Socket;
 }
@@ -70,6 +74,8 @@ function pullProof(id: number, nonce: string, installId: string, secret: Buffer)
 export class NativeHostServer {
 	readonly #connections = new Map<string, Connection>();
 	readonly #pending = new Map<number, PendingPull>();
+	/** When each install that has since left was last connected. */
+	readonly #left = new Map<string, number>();
 	readonly #listeners = new Set<(connections: ExtensionConnection[]) => void>();
 	readonly #sockets = new Set<Socket>();
 	#server: Server | undefined;
@@ -146,6 +152,11 @@ export class NativeHostServer {
 		}));
 	}
 
+	/** When that install was last connected: now while it still is, and 0 when this launch never saw it. */
+	lastSeen(installId: string) {
+		return this.#connections.has(installId) ? Date.now() : (this.#left.get(installId) ?? 0);
+	}
+
 	onChange(listener: (connections: ExtensionConnection[]) => void) {
 		this.#listeners.add(listener);
 		return () => this.#listeners.delete(listener);
@@ -178,7 +189,7 @@ export class NativeHostServer {
 		return new Promise<SessionCookie[]>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.#pending.delete(id);
-				reject(new Error("Extension pull timed out"));
+				reject(new Error(EXTENSION_TIMED_OUT));
 			}, timeoutMs);
 			this.#pending.set(id, { installId, nonce, secret, socket: connection.socket, resolve, reject, timer });
 			connection.socket.write(
@@ -232,13 +243,14 @@ export class NativeHostServer {
 			this.#sockets.delete(socket);
 			if (installId && this.#connections.get(installId)?.socket === socket) {
 				this.#connections.delete(installId);
+				this.#left.set(installId, Date.now());
 				this.#emit();
 			}
 			for (const [id, waiter] of this.#pending) {
 				if (waiter.socket !== socket) continue;
 				this.#pending.delete(id);
 				clearTimeout(waiter.timer);
-				waiter.reject(new Error("Extension disconnected"));
+				waiter.reject(new Error(EXTENSION_DISCONNECTED));
 			}
 		});
 		socket.on("error", () => socket.destroy());

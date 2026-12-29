@@ -125,6 +125,20 @@ describe("NativeHostServer", () => {
 		await expect(server.waitFor(INSTALL_ID, 0)).resolves.toBe(true);
 	});
 
+	it("counts an install as seen until its socket closes, however long ago it last answered", async () => {
+		expect(server.lastSeen(INSTALL_ID)).toBe(0);
+		const peer = await handshake();
+		await vi_poll(() => server.connections().length === 1);
+		const before = Date.now();
+		expect(server.lastSeen(INSTALL_ID)).toBeGreaterThanOrEqual(before);
+		peer.socket.destroy();
+		await vi_poll(() => server.connections().length === 0);
+		const left = server.lastSeen(INSTALL_ID);
+		expect(left).toBeGreaterThanOrEqual(before);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(server.lastSeen(INSTALL_ID)).toBe(left);
+	});
+
 	it("authenticates the pull and decrypts its cookie payload", async () => {
 		const peer = await handshake();
 		await vi_poll(() => server.connections().length === 1);

@@ -69,7 +69,7 @@ import { LocalLogger } from "./logger";
 import { LyricsClient } from "./lyrics";
 import { SecureResourceRegistry } from "./media-protocol";
 import { EXTENSION_ID, NATIVE_HOST_NAME, registerNativeHost } from "./native-host-register";
-import { NativeHostServer } from "./native-host-server";
+import { EXTENSION_DISCONNECTED, EXTENSION_TIMED_OUT, NativeHostServer } from "./native-host-server";
 import { StateStore } from "./state-store";
 import { type Channel, onParserError, YouTubeAdapter } from "./youtube-adapter";
 
@@ -381,12 +381,19 @@ function accountId(who: Identity, login: string, label?: string) {
 // own alarm, a minute or more later. Unseen for this long it is treated as removed, and the copied
 // session is cleared as PRIVACY.md promises rather than kept for as long as the app runs.
 const EXTENSION_GRACE_MS = 5 * 60_000;
-let lastExtensionSeenAt = Date.now();
+const launchedAt = Date.now();
 // Until this launch's first pull, the partition holds what the previous launch pulled.
 let extensionPulled = false;
 let lastBrowserRefreshFailure: string | undefined;
 /** The login the session on screen belongs to. */
 let lastLogin: string | undefined;
+
+/**
+ * Counted from when the install was last connected, never from its last pull: an app left idle asks for
+ * nothing, so a pull can be an hour old over a connection that only just dropped and is on its way back.
+ */
+const extensionGone = (installId: string) =>
+	Date.now() - Math.max(launchedAt, nativeHost.lastSeen(installId)) > EXTENSION_GRACE_MS;
 
 const headerOf = (cookies: { name: string; value: string }[]) =>
 	cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
@@ -408,6 +415,8 @@ function noteLogin(cookies: ImportedCookie[]) {
 	const replaced = lastLogin !== undefined && login !== lastLogin;
 	lastLogin = login;
 	if (!replaced) return;
+	// The one sign-out Nixie does not decide on, so the log says whose it was.
+	void logger.write("warn", login ? "linked browser: another sign-in" : "linked browser: signed out of YouTube");
 	sessionEpoch += 1;
 	pendingChoice = undefined;
 	void pushAuthState();
@@ -499,7 +508,12 @@ async function writeLink(link: LinkedAccount) {
 
 async function pullExtension(link: Extract<LinkedAccount, { source: "extension" }>) {
 	const { result: secret } = await safeStorage.decryptStringAsync(Buffer.from(link.pairingKey, "base64"));
-	return nativeHost.pull(link.installId, secret);
+	// Asked twice, since one missed answer would otherwise sign the reader out: a browser just back from
+	// sleep, or busy, can take longer than the first wait.
+	return nativeHost.pull(link.installId, secret).catch((error: unknown) => {
+		if ((error as Error).message !== EXTENSION_TIMED_OUT) throw error;
+		return nativeHost.pull(link.installId, secret);
+	});
 }
 
 /**
@@ -560,11 +574,10 @@ async function refreshLinkedCookies() {
 			return noteLogin(cookies);
 		}
 		const connected = nativeHost.connections().some((connection) => connection.installId === link.installId);
-		const gone = !connected && Date.now() - lastExtensionSeenAt > EXTENSION_GRACE_MS;
+		const gone = extensionGone(link.installId);
 		try {
 			if (!connected) throw new Error(gone ? "Extension unseen past grace period" : "Extension not connected");
 			const cookies = await pullExtension(link);
-			lastExtensionSeenAt = Date.now();
 			await write(cookies);
 			extensionPulled = true;
 			noteLogin(cookies);
@@ -573,10 +586,12 @@ async function refreshLinkedCookies() {
 			// no cookie, no token.
 			void logger.failure("extension session refresh", error, "warn");
 			// A browser that has not reconnected yet is not a refusal: at a cold start the extension comes
-			// back on its own alarm, and the partition keeps what the last pull wrote until it does. Every
-			// other failure (a timeout, a bad proof, a disconnect mid-pull, a payload that will not decrypt)
-			// is a session that must not stay active, and so is an install unseen past the grace period.
-			if (connected || gone) await write([]);
+			// back on its own alarm, and the partition keeps what the last pull wrote until it does. One
+			// that left mid-pull is in the same position. Every other failure (no answer twice over, which is
+			// what a reset pairing looks like, or a pairing value that will not decrypt) is a session that must
+			// not stay active, and so is an install unseen past the grace period.
+			const left = (error as Error).message === EXTENSION_DISCONNECTED;
+			if (gone || (connected && !left)) await write([]);
 			// The shell's one `auth.state()` answered long ago, so it is told. `write` has already refused
 			// an epoch that moved, so nothing here can push over a session that replaced this one.
 			if (gone && mainWindow && !mainWindow.isDestroyed()) {
@@ -910,7 +925,6 @@ async function resumeExtensionSession(sources: ExtensionSource[]) {
 	}
 	if (link.source !== "extension") return;
 	const source = sources.find((candidate) => candidate.installId === link.installId);
-	if (source) lastExtensionSeenAt = Date.now();
 	const key = source && JSON.stringify(source);
 	if (key === lastLinkedSource) return;
 	lastLinkedSource = key;
@@ -938,7 +952,7 @@ async function awaitExtensionSession() {
 	} catch {
 		return;
 	}
-	if (link.source !== "extension" || Date.now() - lastExtensionSeenAt > EXTENSION_GRACE_MS) return;
+	if (link.source !== "extension" || extensionGone(link.installId)) return;
 	if (!(await nativeHost.waitFor(link.installId, EXTENSION_WAIT_MS))) return;
 	// The connection's own pull (`resumeExtensionSession`) may not have started yet, and the stamp left
 	// by the failed one at launch would otherwise send this resolve out on the old cookies.
