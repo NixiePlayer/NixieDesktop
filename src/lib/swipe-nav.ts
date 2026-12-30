@@ -243,7 +243,10 @@ export function useSwipeNavigation(): SwipeHint | undefined {
 	useEffect(() => {
 		const nativeSamples = window.nixie?.app.platform === "darwin";
 		const swipe = createSwipeController({
-			allowed: (direction) => (direction === -1 ? edgesRef.current.back : edgesRef.current.forward),
+			// An open dialog has the gesture first: leaving the page under it would drop what is being edited.
+			allowed: (direction) =>
+				!document.querySelector('[role="dialog"]') &&
+				(direction === -1 ? edgesRef.current.back : edgesRef.current.forward),
 			preload: (direction) => edgesRef.current.preload(direction),
 			navigate: (direction) => (direction === -1 ? router.history.back() : router.history.forward()),
 			show: setHint,
