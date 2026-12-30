@@ -1,13 +1,13 @@
-import { Globe, ImageUp, Link2, Lock, Pencil, Plus } from "lucide-react";
-import { useRef, useState } from "react";
+import { Globe, Link2, Lock, Pencil, Plus } from "lucide-react";
+import { useState } from "react";
 import { useMessages } from "#/lib/i18n";
 import { invalidatePages } from "#/lib/invalidate";
 import { addPlaylist } from "#/lib/library";
-import { type PlaylistCover, readCover } from "#/lib/playlist-cover";
+import type { PlaylistCover } from "#/lib/playlist-cover";
 import type { Playlist, PlaylistPrivacy } from "#/shared/contracts";
 import { emptyPlaylistArtwork } from "#/shared/entities";
 import type { Messages } from "#/shared/i18n";
-import { Artwork } from "./media";
+import { CoverField } from "./cover-field";
 import { Button } from "./ui/button";
 import {
 	Dialog,
@@ -257,7 +257,6 @@ export function EditPlaylistDialog({
 	const [open, setOpen] = useState(false);
 	const [nextPrivacy, setNextPrivacy] = useState(privacy);
 	const [cover, setCover] = useState<PlaylistCover | null>();
-	const fileRef = useRef<HTMLInputElement>(null);
 
 	return (
 		<Dialog
@@ -291,42 +290,7 @@ export function EditPlaylistDialog({
 					}}
 				>
 					<FieldGroup>
-						<div role="group" aria-label={m.menu.cover} className="flex items-center gap-4">
-							<Artwork src={cover === null ? undefined : (cover?.preview ?? artworkUrl)} className="size-24" />
-							<div className="flex flex-col gap-2">
-								<div className="flex gap-2">
-									<Button type="button" variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
-										<ImageUp data-icon="inline-start" />
-										{m.menu.chooseCover}
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										disabled={cover === null}
-										onClick={() => setCover(null)}
-									>
-										{m.menu.removeCover}
-									</Button>
-								</div>
-								<FieldDescription>{m.menu.coverHint}</FieldDescription>
-							</div>
-							<input
-								ref={fileRef}
-								type="file"
-								accept="image/*"
-								hidden
-								onChange={(event) => {
-									const [file] = event.currentTarget.files ?? [];
-									// So the same file can be picked again after a removal.
-									event.currentTarget.value = "";
-									if (!file) return;
-									void readCover(file).then(setCover, () =>
-										toast.add({ title: m.menu.coverUnreadable, type: "error" })
-									);
-								}}
-							/>
-						</div>
+						<CoverField artworkUrl={artworkUrl} cover={cover} onChange={setCover} />
 						<Field>
 							<FieldLabel id="playlist-title-label">{m.menu.name}</FieldLabel>
 							<Input
