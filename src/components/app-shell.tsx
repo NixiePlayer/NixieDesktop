@@ -113,6 +113,8 @@ function useRailLabels() {
 export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange: (auth: AuthState) => void }) {
 	const [panel, setPanel] = useState<PanelTab | undefined>();
 	const [lyricsExpanded, setLyricsExpanded] = useState(false);
+	/** What the panel goes back to when the shortcut shrinks the lyrics; undefined is closed. */
+	const returnPanel = useRef<PanelTab | undefined>("lyrics");
 	const page = useLocation({ select: (location) => location.href });
 	const searchRef = useRef<HTMLInputElement>(null);
 	const squeezed = !useRailLabels() && panel !== undefined;
@@ -130,6 +132,11 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 	useEffect(() => {
 		if (!squeezed) endSqueeze();
 	}, [squeezed]);
+
+	// Only the shortcut remembers where it came from: the expand button is pressed on the lyrics tab.
+	useEffect(() => {
+		if (!lyricsExpanded) returnPanel.current = "lyrics";
+	}, [lyricsExpanded]);
 
 	// The player bar's links and the history keys still work over the lyrics, and lead to a page under them.
 	useEffect(() => setLyricsExpanded(false), [page]);
@@ -174,6 +181,22 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 			}
 			const target = event.target as HTMLElement | null;
 
+			if (accelerator && event.key.toLowerCase() === "l") {
+				event.preventDefault();
+				// Held down, it would flap.
+				if (event.repeat || target?.closest('[role="dialog"], [role="alertdialog"]')) return;
+				if (lyricsExpanded) {
+					setPanel(returnPanel.current);
+				} else {
+					returnPanel.current = panel;
+					setPanel("lyrics");
+					// Whatever has focus is about to be covered, and the search field would keep its results open.
+					(document.activeElement as HTMLElement | null)?.blur();
+				}
+				setLyricsExpanded(!lyricsExpanded);
+				return;
+			}
+
 			// An open menu or dialog has the key first.
 			if (event.key === "Escape" && !target?.closest('[role="dialog"], [role="menu"]')) setLyricsExpanded(false);
 
@@ -199,7 +222,7 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 		};
 		window.addEventListener("keydown", onKeyDown, true);
 		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [engine, navigate, router, toggleNav]);
+	}, [engine, lyricsExpanded, navigate, panel, router, toggleNav]);
 
 	return (
 		<div className="bg-background grid h-full grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[3.5rem_minmax(0,1fr)_4.5rem]">

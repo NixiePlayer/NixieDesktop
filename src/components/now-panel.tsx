@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { Maximize2, Minimize2, Play, X } from "lucide-react";
-import { memo, type RefObject, useEffect, useLayoutEffect, useState } from "react";
+import { memo, type ReactElement, type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import type { AudioEngine } from "#/lib/audio-engine";
 import { formatDuration } from "#/lib/format";
 import { useMessages } from "#/lib/i18n";
 import { heldLyrics, loadLyrics } from "#/lib/lyrics";
 import { useLyricsMorph } from "#/lib/lyrics-morph";
+import { isMac } from "#/lib/platform";
 import { useIsUnavailable } from "#/lib/unavailable";
 import { cn } from "#/lib/utils";
 import { usePlayback, usePlaybackPosition, usePlayer } from "#/player";
@@ -15,8 +16,10 @@ import { EntityContextMenu, TrackMenu } from "./entity-menu";
 import { Artwork, PlayingBars, TrackLink } from "./media";
 import { OverlayScroll } from "./overlay-scroll";
 import { Button } from "./ui/button";
+import { Kbd } from "./ui/kbd";
 import { Skeleton } from "./ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export type PanelTab = "lyrics" | "queue";
 
@@ -70,14 +73,22 @@ export function NowPanel({
 					</Tabs>
 					<div className="flex items-center gap-1">
 						{shown === "lyrics" && (
-							<Button
-								variant="ghost"
-								size="icon-sm"
-								aria-label={m.shell.expandLyrics}
-								onClick={() => onExpandedChange(true)}
-							>
-								<Maximize2 />
-							</Button>
+							<LyricsTooltip
+								label={m.shell.expandLyrics}
+								// Above it on Windows and Linux would be under the window controls, which the page cannot see.
+								side={isMac ? "top" : "bottom"}
+								disabled={full}
+								render={
+									<Button
+										variant="ghost"
+										size="icon-sm"
+										aria-label={m.shell.expandLyrics}
+										onClick={() => onExpandedChange(true)}
+									>
+										<Maximize2 />
+									</Button>
+								}
+							/>
 						)}
 						<Button variant="ghost" size="icon-sm" aria-label={m.shell.closePanel} onClick={onClose}>
 							<X />
@@ -137,20 +148,56 @@ function ShrinkBar({ leaving, onShrink }: { leaving: boolean; onShrink: () => vo
 
 	return (
 		<div className="drag-region window-controls-inset absolute inset-x-0 top-0 z-10 flex h-14 items-center justify-end">
-			<Button
-				variant="ghost"
-				size="icon-sm"
-				aria-label={m.shell.shrinkLyrics}
-				className={cn(
-					"transition-opacity duration-300 focus-visible:opacity-100",
-					leaving || !awake ? "opacity-0" : "opacity-100",
-					!leaving && "hover:opacity-100"
-				)}
-				onClick={onShrink}
-			>
-				<Minimize2 />
-			</Button>
+			<LyricsTooltip
+				label={m.shell.shrinkLyrics}
+				// No room above, so it flips below, where ending at the button keeps it off the window controls.
+				side="top"
+				align="end"
+				disabled={leaving}
+				render={
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						aria-label={m.shell.shrinkLyrics}
+						className={cn(
+							"transition-opacity duration-300 focus-visible:opacity-100",
+							leaving || !awake ? "opacity-0" : "opacity-100",
+							!leaving && "hover:opacity-100"
+						)}
+						onClick={onShrink}
+					>
+						<Minimize2 />
+					</Button>
+				}
+			/>
 		</div>
+	);
+}
+
+/** The sidebar toggle's tip, for the two ways between the panel and the window, which share a shortcut. */
+function LyricsTooltip({
+	label,
+	side,
+	align,
+	disabled,
+	render,
+}: {
+	label: string;
+	side: "top" | "bottom";
+	align?: "end";
+	/** The button stays put while the lyrics travel over it, so the tip has to be told to go. */
+	disabled: boolean;
+	render: ReactElement;
+}) {
+	return (
+		<Tooltip disableHoverablePopup disabled={disabled}>
+			<TooltipTrigger delay={600} aria-keyshortcuts={isMac ? "Meta+L" : "Control+L"} render={render} />
+			{/* No fade out, as on the sidebar toggle. */}
+			<TooltipContent side={side} align={align} className="data-closed:animate-none!">
+				{label}
+				<Kbd>{isMac ? "⌘L" : "Ctrl+L"}</Kbd>
+			</TooltipContent>
+		</Tooltip>
 	);
 }
 

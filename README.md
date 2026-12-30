@@ -179,9 +179,9 @@ Now Playing in Control Center. It is a desktop app, not a web page in a frame.
 - Automatic updates on all three platforms.
 - In English and Italian. It opens in your system's language and can be changed in Settings,
   and YouTube Music's own shelves and genres follow the same choice.
-- Keyboard shortcuts follow the platform: Cmd+K to search, Cmd+B for the sidebar and the
-  app menu's playback items on macOS, Ctrl+K, Ctrl+B and Ctrl+Left / Ctrl+Right on Windows and
-  Linux.
+- Keyboard shortcuts follow the platform: Cmd+K to search, Cmd+B for the sidebar, Cmd+L for
+  lyrics over the whole window and the app menu's playback items on macOS, Ctrl+K, Ctrl+B, Ctrl+L
+  and Ctrl+Left / Ctrl+Right on Windows and Linux.
 
 **Privacy and security**
 
