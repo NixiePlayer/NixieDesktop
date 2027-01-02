@@ -308,4 +308,29 @@ describe("another session", () => {
 		expect(await waiting).toBeUndefined();
 		await expect(readFile(join(path, "home.json"))).rejects.toThrow("ENOENT");
 	});
+
+	it("shows nothing it was reading for a session that ended meanwhile", async () => {
+		await composer().edition();
+		const home = composer();
+		const load = vi.spyOn(HomeStore.prototype, "load").mockImplementationOnce(async function (this: HomeStore) {
+			const file = await this.load();
+			await home.reset();
+			return file;
+		});
+		expect(await home.edition()).toBeUndefined();
+		load.mockRestore();
+	});
+
+	it("composes nothing and keeps nothing while nobody is signed in", async () => {
+		const home = new HomeComposer({
+			store: new HomeStore(path),
+			sources,
+			key: () => Promise.reject(new Error("No session")),
+			log: () => undefined,
+			now: () => now,
+		});
+		await expect(home.edition()).rejects.toThrow("No session");
+		expect(asked).toEqual([]);
+		await expect(readFile(join(path, "home.json"))).rejects.toThrow("ENOENT");
+	});
 });

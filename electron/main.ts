@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { release } from "node:os";
@@ -417,6 +417,8 @@ function noteLogin(cookies: ImportedCookie[]) {
 	const login = loginOf(headerOf(cookies));
 	const replaced = lastLogin !== undefined && login !== lastLogin;
 	lastLogin = login;
+	// Also with no login before it: at a launch, the editions on disk can outlive the sign-in they are of.
+	if (replaced || !login) void forgetHome();
 	if (!replaced) return;
 	// The one sign-out Nixie does not decide on, so the log says whose it was.
 	void logger.write("warn", login ? "linked browser: another sign-in" : "linked browser: signed out of YouTube");
@@ -424,6 +426,9 @@ function noteLogin(cookies: ImportedCookie[]) {
 	pendingChoice = undefined;
 	void pushAuthState();
 }
+
+/** Home's editions hold the account's listening, so they go with its session, however that one ends. */
+const forgetHome = () => home.reset().catch((error: unknown) => logger.failure("home edition clear", error, "warn"));
 
 async function emptyPartition() {
 	try {
@@ -472,9 +477,12 @@ async function clearSession() {
 	// started while the partition was being cleared (a link read before it was removed) skips it too.
 	sessionEpoch += 1;
 	await refreshInFlight?.catch(() => undefined);
-	await emptyPartition();
-	await rm(linkPath(), { force: true });
-	await home.reset().catch((error: unknown) => logger.failure("home edition clear", error, "warn"));
+	try {
+		await emptyPartition();
+		await rm(linkPath(), { force: true });
+	} finally {
+		await forgetHome();
+	}
 	sessionEpoch += 1;
 	refreshedAt = Date.now();
 	identity = {};
@@ -542,6 +550,7 @@ async function refreshLinkedCookies() {
 		const write = async (cookies: ImportedCookie[]) => {
 			if (epoch !== sessionEpoch) throw new Error("Session replaced");
 			await writeCookies(cookies);
+			if (!cookies.length) await forgetHome();
 		};
 		let link: unknown;
 		try {
@@ -989,8 +998,9 @@ function createAdapter(candidate?: Identity) {
 
 /**
  * Home's editions, read through whichever adapter speaks for the linked account when they are composed.
- * The key names everything a session is built for, so an edition is never shown to another channel or
- * under another region, Restricted Mode or language.
+ * The key names everything a session is built for, so an edition is never shown to another account or
+ * channel, or under another region, Restricted Mode or language. The login is in it because the browser
+ * can sign in to someone else at the same index while Nixie is closed, and hashed because it is a cookie.
  */
 function createHome() {
 	return new HomeComposer({
@@ -1001,8 +1011,11 @@ function createHome() {
 			releases: (artist) => youtube.releases(artist),
 		},
 		key: async () => {
+			const login = loginOf(await cookieHeader());
+			if (login === undefined) throw new Error("No session to compose for");
 			const { region, restricted } = stateStore.snapshot.settings;
-			return JSON.stringify([identity.authUser ?? 0, identity.pageId, region, restricted === true, appLanguage()]);
+			const who = [createHash("sha256").update(login).digest("hex"), identity.authUser ?? 0, identity.pageId];
+			return JSON.stringify([...who, region, restricted === true, appLanguage()]);
 		},
 		log: (step, error) => void logger.failure(step, error, "warn"),
 	});
@@ -1717,8 +1730,9 @@ void app
 		configureRestrictedEvaluator();
 		// Before the adapter: its warm-up refreshes the cookies, and the refresh asks the host server.
 		await listenNativeHost();
-		youtube = createAdapter();
+		// Before the adapter too: that refresh drops the editions of a session that is gone.
 		home = createHome();
+		youtube = createAdapter();
 		// Before the window too, so a browser connecting while the page loads is not missed: the push
 		// below is guarded and the renderer's own `auth.state()` on mount reads what the refresh left.
 		nativeHost.onChange((sources) => {

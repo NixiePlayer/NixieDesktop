@@ -115,6 +115,8 @@ export class HomeComposer {
 		return this.#inTurn(async () => {
 			const generation = this.#generation;
 			const file = await this.#open();
+			// Read for a session that ended meanwhile, and what it holds is that one's.
+			if (generation !== this.#generation) return;
 			const slot = editionStart(this.#now());
 			const { current, next } = file;
 			const ready = next && this.#now() - next.composedAt < PREPARED_MAX_AGE_MS ? next : undefined;
