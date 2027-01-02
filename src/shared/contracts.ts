@@ -216,6 +216,23 @@ export interface PlaybackSnapshot {
 	status: PlayerStatus;
 	/** Why the last play attempt failed. Set only alongside `status: "error"`. */
 	errorMessage?: string;
+	/**
+	 * When this device last played, or last refused another one's queue, in epoch milliseconds. What
+	 * another device started before then is older news than this session, and is not offered.
+	 */
+	settledAt?: number;
+}
+
+/** What the account last played on another device, as YouTube Music holds it. A copy, not a live link. */
+export interface DeviceQueue {
+	/** Upstream's own line naming the device, localised: "From your iPhone". */
+	label: string;
+	queue: Track[];
+	queueIndex: number;
+	/** Where that device last said it was, which can be most of a minute behind. */
+	positionSeconds: number;
+	/** When its current track started there, in epoch milliseconds. */
+	startedAt: number;
 }
 
 export interface AudioVariantFingerprint {
@@ -556,6 +573,8 @@ export interface NixieBridge {
 		rating(trackId: RemoteId): Promise<TrackRating | undefined>;
 		/** Empty when YouTube Music will not state them, which the page shows as a link out. */
 		accountSettings(): Promise<AccountSetting[]>;
+		/** Undefined when nothing was left on another device, or YouTube Music would not say. */
+		deviceQueue(): Promise<DeviceQueue | undefined>;
 	};
 	player: {
 		resolve(trackId: string, quality: AudioQuality): Promise<ResolvedMedia | UnavailableMedia>;

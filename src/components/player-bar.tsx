@@ -9,11 +9,13 @@ import {
 	Shuffle,
 	SkipBack,
 	SkipForward,
+	Smartphone,
 	ThumbsDown,
 	ThumbsUp,
 	Volume1,
 	Volume2,
 	VolumeX,
+	X,
 } from "lucide-react";
 import { Fragment, useState } from "react";
 import { formatDuration } from "#/lib/format";
@@ -174,12 +176,26 @@ function Rating({ track }: { track: Track }) {
  * the trigger rather than wrapping it in one, which would add an element inside the bar's grid
  * column; with nothing playing there is no subject for a menu, so the same block is drawn plain.
  */
-function NowPlaying({ track, failure }: { track?: Track; failure?: string }) {
+function NowPlaying({ track, failure, offer }: { track?: Track; failure?: string; offer?: string }) {
+	const engine = usePlayer();
 	const m = useMessages();
 	const className = "flex min-w-0 items-center gap-3";
 	const body = (
 		<>
-			<Artwork src={track?.artworkUrl} className="size-12" />
+			<div className="relative shrink-0">
+				<Artwork src={track?.artworkUrl} className="size-12" />
+				{/* The whole cover answers the pointer, since the badge alone is a small thing to aim at. */}
+				{offer && (
+					<Tooltip>
+						<TooltipTrigger render={<span role="img" aria-label={offer} className="absolute inset-0" />}>
+							<span className="bg-foreground text-background ring-background absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full ring-2">
+								<Smartphone className="size-3" />
+							</span>
+						</TooltipTrigger>
+						<TooltipContent>{offer}</TooltipContent>
+					</Tooltip>
+				)}
+			</div>
 			<div className="flex min-w-0 flex-col">
 				{track ? (
 					<TrackLink track={track} className="truncate text-sm font-medium hover:underline" />
@@ -199,6 +215,23 @@ function NowPlaying({ track, failure }: { track?: Track; failure?: string }) {
 			{/* `shrink-0` beside a `min-w-0` title block: the title gives up width first, these never do. */}
 			{track && (
 				<div className="flex shrink-0 items-center">
+					{offer && (
+						<Tooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="icon-sm"
+										aria-label={m.shell.dismissOffer}
+										onClick={() => engine.dismissOffer()}
+									/>
+								}
+							>
+								<X />
+							</TooltipTrigger>
+							<TooltipContent>{m.shell.dismissOffer}</TooltipContent>
+						</Tooltip>
+					)}
 					{!track.episode && <Rating track={track} />}
 					<TrackMenu track={track} />
 				</div>
@@ -223,7 +256,7 @@ export function PlayerBar({
 	onPanelChange: (tab: PanelTab | undefined) => void;
 }) {
 	const engine = usePlayer();
-	const { playback } = usePlayback();
+	const { playback, offer } = usePlayback();
 	const position = usePlaybackPosition();
 	const m = useMessages();
 	const track = playback.currentTrack;
@@ -239,7 +272,7 @@ export function PlayerBar({
 			<SeekBar />
 
 			<div className="flex min-w-0 items-center gap-2">
-				<NowPlaying track={track} failure={failure} />
+				<NowPlaying track={track} failure={failure} offer={offer} />
 				{failure && <DiagnosticReport compact />}
 			</div>
 

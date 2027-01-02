@@ -44,6 +44,7 @@ export const shell: typeof en = {
 	addToLiked: "Aggiungi ai brani che ti piacciono",
 	dislike: "Non mi piace",
 	pickSomething: "Scegli qualcosa da ascoltare",
+	dismissOffer: "Torna alla coda di questo dispositivo",
 	playbackFailed: "Riproduzione non riuscita",
 	trackUnavailable: (title) => `Saltato ${title}: non disponibile`,
 	repeatLabel: { off: "Ripeti: disattivato", all: "Ripeti: tutto", one: "Ripeti: brano" },

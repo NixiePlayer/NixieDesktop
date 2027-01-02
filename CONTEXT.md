@@ -9,6 +9,7 @@
 - **Extension source**: a browser profile connected through the Nixie extension, identified to the app only by an opaque install id the extension generates.
 - **App-bound encryption**: Chrome 127 and later on Windows wrapping the cookie key so only the browser's own signed binary can unwrap it. Such a profile is unreadable by design and is hidden from the sign-in list.
 - **Brand channel**: a second identity a Google account manages, with its own library, history and Premium subscription. It is named by a page id, which the account's own channel does not have.
+- **Device queue**: the queue YouTube Music holds for the account from another device. Nixie offers it in the player as a paused session and keeps its own aside until the offer is played, edited or dismissed. Not a handoff, which in the audio engine is the gapless switch between two decks.
 - **Media token**: a random, short-lived identifier resolved by `nixie://app/media/<token>`.
 - **Variant fingerprint**: itag, MIME type, codec, bitrate, and duration.
 - **Content loudness**: the integrated loudness YouTube measured for a variant, in LUFS. The same number YouTube's stats for nerds shows.

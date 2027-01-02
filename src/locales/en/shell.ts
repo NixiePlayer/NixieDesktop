@@ -43,6 +43,7 @@ export const shell = {
 	addToLiked: "Add to liked songs",
 	dislike: "Dislike",
 	pickSomething: "Pick something to start",
+	dismissOffer: "Back to this device's queue",
 	playbackFailed: "Playback failed",
 	trackUnavailable: (title: string) => `Skipped ${title}: not available`,
 	repeatLabel: { off: "Repeat: off", all: "Repeat: all", one: "Repeat: one" },

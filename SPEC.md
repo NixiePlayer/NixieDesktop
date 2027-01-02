@@ -92,6 +92,7 @@ It requires a YouTube Music Premium subscription, and refuses an account that ho
 - Preload the next track on a second audio element for faster transitions.
 - Keep the current track, queue, queue index, position, volume, repeat mode, shuffle state, and normalization state locally.
 - Restore the previous session in a paused state after restart.
+- Offer the queue last played on another device of the account, paused, with a badge on its cover that names the device ("From your iPhone"). Play continues it here; dismissing it brings this device's queue back. It is a copy, taken when the app opens, when its window gets focus and once a minute for ten minutes while it stays in front, never a live link, and it does not control the other device.
 - Support native application-menu playback commands and browser Media Session commands.
 - Prefer Opus audio and fall back to AAC.
 - Offer Data Saver, Balanced, and Highest Available quality choices.

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "#/components/ui/toast";
 import { createAudioEngine, type AudioEngineDeps } from "#/lib/audio-engine";
 import { isUnavailable } from "#/lib/unavailable";
-import type { NixieBridge, PersistedState, Track } from "#/shared/contracts";
+import type { DeviceQueue, NixieBridge, PersistedState, Track } from "#/shared/contracts";
 import { defaultState } from "#/shared/defaults";
 
 const track = (id: string, durationSeconds = 200): Track => ({
@@ -1531,5 +1531,139 @@ describe("audio engine", () => {
 		h.engine.settingsChanged(h.stored.settings);
 		await resumed;
 		expect(h.gains[1]?.value).toBeCloseTo(10 ** (-6 / 20), 5);
+	});
+});
+
+describe("another device's queue", () => {
+	const left = (patch: Partial<DeviceQueue> = {}): DeviceQueue => ({
+		label: "From your iPhone",
+		queue: [track("p1"), track("p2"), track("p3")],
+		queueIndex: 1,
+		positionSeconds: 29,
+		startedAt: Date.now() - 60_000,
+		...patch,
+	});
+	/** A restored session of this device, paused on `t2` at 42 seconds. */
+	async function restored() {
+		const made = harness();
+		const queue = [track("t1"), track("t2")];
+		Object.assign(made.stored.playback, { queue, queueIndex: 1, currentTrack: queue[1], positionSeconds: 42 });
+		await made.engine.start();
+		await vi.waitFor(() => expect(made.audio[0].src).toContain("t2"));
+		made.position.mockClear();
+		return made;
+	}
+
+	it("stands in the player paused, with this device's queue still the stored one", async () => {
+		const { engine, audio, position, saved } = await restored();
+		engine.offer(left());
+		expect(engine.getSnapshot()).toMatchObject({
+			offer: "From your iPhone",
+			playback: { status: "paused", queueIndex: 1, currentTrack: { id: "p2" } },
+		});
+		expect(engine.getPosition()).toBe(29);
+		await vi.waitFor(() => expect(audio[0].src).toContain("p2"));
+		// Main stores whatever position it is told, and the stored track is still this device's.
+		expect(position).not.toHaveBeenCalled();
+
+		engine.setVolume(0.3);
+		await vi.waitFor(() => expect(saved).toHaveLength(1));
+		expect(saved[0]?.playback).toMatchObject({ currentTrack: { id: "t2" }, positionSeconds: 42, volume: 0.3 });
+	});
+
+	it("goes on from where the other device was, and becomes this device's own", async () => {
+		const { engine, audio, saved, command } = await restored();
+		engine.offer(left());
+		await vi.waitFor(() => expect(audio[0].src).toContain("p2"));
+		audio[0].dispatch("loadedmetadata");
+		engine.toggle();
+		await vi.waitFor(() => expect(engine.getSnapshot().playback.status).toBe("playing"));
+		expect(audio[0].currentTime).toBe(29);
+		expect(engine.getSnapshot().offer).toBeUndefined();
+		expect(command).toHaveBeenCalledWith({ type: "history", trackId: "p2", positionSeconds: 0 });
+		await vi.waitFor(() => expect(saved.at(-1)?.playback.currentTrack?.id).toBe("p2"));
+		// What is playing here is newer than what was just taken over.
+		engine.pause();
+		engine.offer(left({ positionSeconds: 90 }));
+		expect(engine.getSnapshot().offer).toBeUndefined();
+	});
+
+	it("gives this device's queue back where it was, and is not made twice", async () => {
+		const { engine, audio, saved } = await restored();
+		const offer = left();
+		engine.offer(offer);
+		engine.dismissOffer();
+		expect(engine.getSnapshot()).toMatchObject({
+			offer: undefined,
+			playback: { status: "paused", queueIndex: 1, currentTrack: { id: "t2" } },
+		});
+		expect(engine.getPosition()).toBe(42);
+		await vi.waitFor(() => expect(audio[0].src).toContain("t2"));
+		await vi.waitFor(() => expect(saved.at(-1)?.playback.settledAt).toBeGreaterThan(offer.startedAt));
+		expect(saved.at(-1)?.playback).toMatchObject({ currentTrack: { id: "t2" }, positionSeconds: 42 });
+
+		engine.offer(offer);
+		expect(engine.getSnapshot().offer).toBeUndefined();
+		// A track that starts there afterwards is news again.
+		engine.offer(left({ startedAt: Date.now() + 1000 }));
+		expect(engine.getSnapshot().offer).toBe("From your iPhone");
+	});
+
+	it("is refused while something plays here, and when this device played later", async () => {
+		const { engine } = await restored();
+		await engine.play(track("t9"), [track("t9")]);
+		engine.offer(left({ startedAt: Date.now() + 1000 }));
+		expect(engine.getSnapshot().playback.currentTrack?.id).toBe("t9");
+
+		const later = harness();
+		later.stored.playback.settledAt = Date.now();
+		await later.engine.start();
+		later.engine.offer(left());
+		expect(later.engine.getSnapshot().offer).toBeUndefined();
+	});
+
+	it("follows the other device to a later position and a later track", async () => {
+		const { engine, resolve } = await restored();
+		const offer = left();
+		engine.offer(offer);
+		const asked = resolve.mock.calls.length;
+		engine.offer({ ...offer, positionSeconds: 145 });
+		expect(engine.getPosition()).toBe(145);
+		expect(resolve.mock.calls.length).toBe(asked);
+
+		engine.offer(left({ queueIndex: 2, positionSeconds: 0, startedAt: offer.startedAt + 1000 }));
+		expect(engine.getSnapshot().playback.currentTrack?.id).toBe("p3");
+		engine.dismissOffer();
+		expect(engine.getSnapshot().playback.currentTrack?.id).toBe("t2");
+	});
+
+	it("keeps the position the listener chose in it", async () => {
+		const { engine } = await restored();
+		const offer = left();
+		engine.offer(offer);
+		engine.seek(5);
+		engine.offer({ ...offer, positionSeconds: 145 });
+		engine.offer({ ...offer, positionSeconds: 155 });
+		expect(engine.getPosition()).toBe(5);
+	});
+
+	it("is taken over by an edit of its queue", async () => {
+		const { engine, saved } = await restored();
+		engine.offer(left());
+		engine.enqueue([track("x1")], "end");
+		expect(engine.getSnapshot().offer).toBeUndefined();
+		await vi.waitFor(() =>
+			expect(saved.at(-1)?.playback.queue.map((item) => item.id)).toEqual(["p1", "p2", "p3", "x1"])
+		);
+	});
+
+	it("leaves a first start with nothing to go back to idle again", async () => {
+		const { engine } = harness();
+		await engine.start();
+		engine.offer(left());
+		expect(engine.getSnapshot().playback.status).toBe("paused");
+		engine.dismissOffer();
+		expect(engine.getSnapshot().playback).toMatchObject({ status: "idle", queue: [] });
+		expect(engine.getSnapshot().playback.currentTrack).toBeUndefined();
 	});
 });

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { heldSuggestions, queryMusic, rememberSearch } from "#/lib/api";
+import { watchDeviceQueue } from "#/lib/device-queue";
 import { useMessages } from "#/lib/i18n";
 import { usePlaylists } from "#/lib/library";
 import { type MusicLink, musicLink } from "#/lib/music-link";
@@ -128,6 +129,9 @@ export function AppShell({ auth, onAuthChange }: { auth: AuthState; onAuthChange
 		const rail = currentRail(squeezed);
 		setRail({ ...rail, open: !rail.open }, squeezed);
 	}, [squeezed]);
+
+	// Here because the shell is drawn only for a signed-in account.
+	useEffect(() => watchDeviceQueue(engine), [engine]);
 
 	useEffect(() => {
 		if (!squeezed) endSqueeze();

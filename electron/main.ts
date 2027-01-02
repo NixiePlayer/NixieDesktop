@@ -1221,6 +1221,16 @@ function registerIpc() {
 			return [];
 		}
 	});
+	handle("music:device-queue", async () => {
+		// Nobody asked for this one, so a failure is a missing offer and nothing on screen says so.
+		try {
+			await awaitExtensionSession();
+			return await youtube.deviceQueue();
+		} catch (error) {
+			await logger.failure("music:device-queue", error, "warn");
+			return undefined;
+		}
+	});
 	handle("player:resolve", async (_event, trackId, quality) => {
 		if (typeof trackId !== "string" || !/^[\w-]{1,256}$/.test(trackId)) throw new TypeError("Invalid track ID");
 		if (!["low", "normal", "high"].includes(String(quality))) throw new TypeError("Invalid audio quality");

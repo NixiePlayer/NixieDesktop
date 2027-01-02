@@ -81,6 +81,7 @@ const bridge: NixieBridge = {
 		command: (request: MusicCommand) => ipcRenderer.invoke("music:command", request),
 		rating: (trackId: string) => ipcRenderer.invoke("music:rating", trackId),
 		accountSettings: () => ipcRenderer.invoke("music:account-settings"),
+		deviceQueue: () => ipcRenderer.invoke("music:device-queue"),
 	},
 	player: {
 		resolve: (trackId: string, quality: AudioQuality) => ipcRenderer.invoke("player:resolve", trackId, quality),

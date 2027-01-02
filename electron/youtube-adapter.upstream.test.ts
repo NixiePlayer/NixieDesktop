@@ -566,3 +566,97 @@ describe("a playlist's own cover", () => {
 		expect(sent).toHaveLength(1);
 	});
 });
+
+describe("the queue left on another device", () => {
+	const runs = (text: string) => ({ runs: [{ text }] });
+	const row = (videoId: string, title: string, selected = false) => ({
+		playlistPanelVideoRenderer: {
+			title: runs(title),
+			longBylineText: runs("Green Day"),
+			lengthText: runs("3:02"),
+			thumbnail: { thumbnails: [{ url: "https://lh3.googleusercontent.com/cover=w60-h60", width: 60, height: 60 }] },
+			selected,
+			videoId,
+			navigationEndpoint: { watchEndpoint: { videoId } },
+		},
+	});
+	/** A song with a music video, the way every row of a queue that has one arrives. */
+	const pair = (song: string, video: string, title: string, selected = false) => ({
+		playlistPanelVideoWrapperRenderer: {
+			primaryRenderer: row(song, title, selected),
+			counterpart: [{ counterpartRenderer: row(video, title, selected) }],
+		},
+	});
+	const held = (
+		contents: unknown[],
+		{ videoId = "song2222222", crossDevice = true }: { videoId?: string; crossDevice?: boolean } = {}
+	) => ({
+		contents: {
+			singleColumnMusicWatchNextResultsRenderer: {
+				tabbedRenderer: {
+					watchNextTabbedResultsRenderer: {
+						tabs: [
+							{
+								tabRenderer: {
+									content: {
+										musicQueueRenderer: {
+											content: { playlistPanelRenderer: { contents } },
+											musicQueueConfig: {
+												musicQueueRestorationInfo: {
+													lastWatchTimestamp: { seconds: "1798893602", nanos: 48624000 },
+													...(crossDevice && { isCrossDeviceQueue: true }),
+													onQueueRestoredCommand: {
+														miniplayerAnnouncementCommand: {
+															miniPlayerBylineRenderer: {
+																miniPlayerBylineRenderer: { text: runs("Dal tuo iPhone"), durationMs: "10000" },
+															},
+														},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						],
+					},
+				},
+			},
+		},
+		currentVideoEndpoint: { watchEndpoint: { videoId, startTimeSeconds: 29 } },
+	});
+	const rows = [
+		pair("song1111111", "video111111", "American Idiot"),
+		pair("song2222222", "video222222", "Holiday", true),
+		row("song3333333", "Are We the Waiting"),
+	];
+
+	it("reads the label, the songs, the current one and where it was", async () => {
+		answer = () => held(rows);
+		const queue = await adapterFor().deviceQueue();
+		expect(sent.at(-1)).toMatchObject({ path: "/next", body: { watchNextType: "WATCH_NEXT_TYPE_GET_QUEUE" } });
+		expect(queue).toMatchObject({
+			label: "Dal tuo iPhone",
+			queueIndex: 1,
+			positionSeconds: 29,
+			startedAt: 1_798_893_602_000,
+		});
+		expect(queue?.queue.map((track) => track.id)).toEqual(["song1111111", "song2222222", "song3333333"]);
+	});
+
+	it("finds the song when the device plays its video", async () => {
+		answer = () => held(rows, { videoId: "video222222" });
+		expect((await adapterFor().deviceQueue())?.queueIndex).toBe(1);
+	});
+
+	it("offers nothing that is not another device's, is empty, or names no current row", async () => {
+		answer = () => held(rows, { crossDevice: false });
+		expect(await adapterFor().deviceQueue()).toBeUndefined();
+		answer = () => held([]);
+		expect(await adapterFor().deviceQueue()).toBeUndefined();
+		answer = () => held([row("song3333333", "Are We the Waiting")]);
+		expect(await adapterFor().deviceQueue()).toBeUndefined();
+		answer = () => ({});
+		expect(await adapterFor().deviceQueue()).toBeUndefined();
+	});
+});

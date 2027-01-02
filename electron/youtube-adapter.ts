@@ -12,6 +12,7 @@ import type {
 	AudioQuality,
 	AudioVariantFingerprint,
 	BrowseTarget,
+	DeviceQueue,
 	ExploreData,
 	ExploreSection,
 	MusicCommand,
@@ -973,6 +974,27 @@ export class YouTubeAdapter {
 		const client = await this.#getClient();
 		const response = await client.actions.execute("/next", { videoId: trackId, client: "YTMUSIC" });
 		return extractRating(response.data, trackId);
+	}
+
+	/**
+	 * The queue the account left on another device, asked for the way music.youtube.com does when it
+	 * opens. Read raw and then parsed, since the parse drops the config that names the device.
+	 */
+	async deviceQueue(): Promise<DeviceQueue | undefined> {
+		const client = await this.#getClient();
+		const { data } = await client.actions.execute("/next", {
+			watchNextType: "WATCH_NEXT_TYPE_GET_QUEUE",
+			client: "YTMUSIC",
+			parse: false,
+		});
+		const origin = queueOrigin(data);
+		if (!origin) return undefined;
+		const rows = [...(Parser.parseResponse(data).contents_memo?.values() ?? [])].flat();
+		const queue = extractQueueTracks(rows, (url) => this.#resources.registerArtwork(url));
+		const queueIndex = queue.findIndex((track) => origin.current.has(track.id));
+		if (queueIndex < 0) return undefined;
+		const { label, positionSeconds, startedAt } = origin;
+		return { label, queue, queueIndex, positionSeconds, startedAt };
 	}
 
 	async resolve(trackId: string, quality: AudioQuality): Promise<ResolvedMedia | UnavailableMedia> {
@@ -1943,6 +1965,36 @@ export function readEntitlement(value: unknown): boolean | undefined {
 }
 
 const ratings: Record<string, TrackRating> = { LIKE: "like", DISLIKE: "dislike", INDIFFERENT: "indifferent" };
+
+/**
+ * What a held queue states about itself beside its rows: whose it is, which row is current and how far
+ * that got. Undefined when it is this session's own, or nothing is held at all.
+ */
+function queueOrigin(value: unknown) {
+	let label: string | undefined;
+	let startedAt = 0;
+	let positionSeconds = 0;
+	// A song and its music video are one row, and the device may be playing either, while the queue read
+	// off the rows holds the song. Both are marked as selected.
+	const current = new Set<string>();
+	walk(value, (node) => {
+		const info = node.musicQueueRestorationInfo;
+		if (record(info) && info.isCrossDeviceQueue === true) {
+			if (record(info.lastWatchTimestamp)) startedAt = Number(info.lastWatchTimestamp.seconds) * 1000;
+			walk(info.onQueueRestoredCommand, (one) => {
+				if (record(one.miniPlayerBylineRenderer)) label ||= firstString(one.miniPlayerBylineRenderer, "text");
+			});
+		}
+		const endpoint = record(node.currentVideoEndpoint) ? node.currentVideoEndpoint.watchEndpoint : undefined;
+		if (record(endpoint)) {
+			positionSeconds = numberValue(endpoint.startTimeSeconds);
+			if (typeof endpoint.videoId === "string") current.add(endpoint.videoId);
+		}
+		const row = node.playlistPanelVideoRenderer;
+		if (record(row) && row.selected === true && typeof row.videoId === "string") current.add(row.videoId);
+	});
+	return label && startedAt > 0 ? { label, startedAt, positionSeconds, current } : undefined;
+}
 
 /**
  * The rating a raw watch-next response states for one video. It lives in the player overlay's own

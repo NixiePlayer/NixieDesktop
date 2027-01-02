@@ -4,6 +4,7 @@ import { updateStoredState } from "#/lib/stored-state";
 import { isUnavailable, markUnavailable } from "#/lib/unavailable";
 import {
 	MEDIA_ID_LIFETIME_MS,
+	type DeviceQueue,
 	type NixieBridge,
 	type PlaybackSnapshot,
 	type QueueContext,
@@ -24,6 +25,8 @@ const playable = (track: Track) => !isUnavailable(track);
 export interface EngineState {
 	playback: PlaybackSnapshot;
 	gainDb: number;
+	/** Names the other device while its queue stands in the player, not yet taken over. */
+	offer?: string;
 }
 
 /** Injection points exist so the engine can be exercised in vitest's node environment. */
@@ -51,6 +54,13 @@ export interface AudioEngine {
 	enqueue(tracks: Track[], at: "next" | "end"): void;
 	setQueue(queue: Track[], context?: QueueContext): void;
 	dequeue(index: number): void;
+	/**
+	 * Puts another device's queue in the player, paused, until it is played or edited here, which makes it
+	 * this device's own, or dismissed. Refused while something plays and when this device played later.
+	 */
+	offer(queue: DeviceQueue): void;
+	/** Puts back what the offered queue stands in for. */
+	dismissOffer(): void;
 	pause(): void;
 	toggle(): void;
 	/**
@@ -180,6 +190,12 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	let restoreTo = 0;
 	/** The last track that started playing, and so the last one YouTube Music was told about. */
 	let heard: string | undefined;
+	/** This device's own session, kept aside while another device's queue is offered in its place. */
+	let held:
+		| { playback: PlaybackSnapshot; position: number; heard?: string; startedAt: number; offeredAt: number }
+		| undefined;
+	/** See `PlaybackSnapshot.settledAt`. */
+	let settledAt = 0;
 	/** The track on the active deck was asked for, and has not been reported as started. */
 	let unreported = false;
 	/** When each deck's media was asked for, which is never later than when main minted its id. */
@@ -203,7 +219,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	const emitPosition = () => positionListeners.forEach((listener) => listener());
 
 	function set(patch: Partial<PlaybackSnapshot>, gainDb = state.gainDb) {
-		state = { playback: { ...state.playback, ...patch }, gainDb };
+		state = { ...state, playback: { ...state.playback, ...patch }, gainDb };
 		emit();
 	}
 
@@ -215,7 +231,8 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 
 	function setPosition(value: number) {
 		position = value;
-		getBridge()?.player.position?.(value);
+		// Main writes it beside the stored track, which an offered queue is not.
+		if (!held) getBridge()?.player.position?.(value);
 		emitPosition();
 	}
 
@@ -392,10 +409,21 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	async function persist() {
 		const bridge = getBridge();
 		if (!bridge || !ready) return;
+		if (state.playback.status === "playing") settledAt = Date.now();
 		await updateStoredState(bridge, (stored) => ({
 			...stored,
-			playback: { ...state.playback, positionSeconds: position },
+			playback: {
+				...(held ? ownPlayback(held.playback) : state.playback),
+				positionSeconds: held?.position ?? position,
+				settledAt,
+			},
 		}));
+	}
+
+	/** The session kept aside, with what the listener set on the player in the meantime. */
+	function ownPlayback(playback: PlaybackSnapshot): PlaybackSnapshot {
+		const { volume, repeat, shuffle } = state.playback;
+		return { ...playback, volume, repeat, shuffle };
 	}
 
 	/**
@@ -678,6 +706,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		clearHandoff();
 		const current = track ?? state.playback.currentTrack;
 		if (!current) return;
+		adoptOffer();
 		const nextQueue = queue ?? state.playback.queue;
 		// Identity first, so duplicate tracks in a playlist resolve to the row that was clicked.
 		const found = nextQueue.indexOf(current);
@@ -853,6 +882,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	function pause() {
 		clearHandoff();
 		clearLoadingTimeout();
+		if (state.playback.status === "playing") settledAt = Date.now();
 		if (state.playback.status === "loading") renewGeneration();
 		elements[active]?.pause();
 		set({ status: "paused" });
@@ -933,6 +963,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			void play(first, copies);
 			return;
 		}
+		adoptOffer();
 		const cut = at === "next" ? queueIndex + 1 : queue.length;
 		update({ queue: [...queue.slice(0, cut), ...copies, ...queue.slice(cut)] });
 		refreshPreload();
@@ -950,6 +981,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	function setQueue(queue: Track[], context?: QueueContext) {
 		const current = state.playback.currentTrack;
 		if (!current || !queue.length) return;
+		adoptOffer();
 		// A queue that does not hold what is playing would leave the index pointing at someone else's
 		// row, so the current track heads it. Every caller so far passes a queue that opens on it.
 		const found = queue.findIndex((item) => item.id === current.id);
@@ -966,6 +998,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	function dequeue(index: number) {
 		const { queue, queueIndex, repeat, status } = state.playback;
 		if (!queue[index]) return;
+		adoptOffer();
 		const next = queue.filter((_, position) => position !== index);
 		if (index !== queueIndex) {
 			update({ queue: next, queueIndex: index < queueIndex ? queueIndex - 1 : queueIndex });
@@ -988,6 +1021,94 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		}
 		clearDeck();
 		update({ queue: next, queueIndex: nextIndex, currentTrack: upcoming, positionSeconds: 0, status: "paused" });
+	}
+
+	/**
+	 * Puts a paused session in the player without playing it: a restored one at startup, another device's
+	 * queue, or this device's own again. The track is prepared on the active deck, so the press that
+	 * starts it does no network work.
+	 */
+	function restore(playback: PlaybackSnapshot, seconds: number, offer?: string) {
+		state = {
+			playback: {
+				...playback,
+				// Sessions are always restored paused, never mid-playback.
+				status: playback.currentTrack ? "paused" : "idle",
+				errorMessage: undefined,
+				positionSeconds: seconds,
+			},
+			gainDb: 0,
+			offer,
+		};
+		emit();
+		setPosition(seconds);
+		restoreTo = seconds;
+		const { currentTrack: track, queueIndex: index } = playback;
+		if (!track) return;
+		const token = generation;
+		const deck = active;
+		void prepare(track, deck, () => token === generation)
+			.then((quality) => {
+				if (quality && token === generation) preloaded = { track, index, deck, quality, restored: true };
+			})
+			.catch(() => undefined);
+	}
+
+	/** Empties the player for another session. What either deck holds or is resolving belongs to the old one. */
+	function vacate() {
+		clearDeck();
+		preloaded = undefined;
+		preloading = undefined;
+		preloadRetryAt = undefined;
+		drained = false;
+	}
+
+	function offer(next: DeviceQueue) {
+		const track = next.queue[next.queueIndex];
+		const { status, currentTrack } = state.playback;
+		if (!ready || !track || !["paused", "idle"].includes(status) || next.startedAt <= settledAt) return;
+		// The same play seen again, further on: nothing to load, only the playhead to move.
+		if (held?.startedAt === next.startedAt && currentTrack?.id === track.id) {
+			// Unless the listener has already moved it, which says where they want to go on from.
+			const untouched = Math.abs(position - held.offeredAt) < 1;
+			if (untouched && held.offeredAt !== next.positionSeconds) seek(next.positionSeconds);
+			held.offeredAt = next.positionSeconds;
+			return;
+		}
+		// A later offer takes the place of the first, and the session kept aside stays this device's.
+		const own = held ?? { playback: state.playback, position, heard };
+		held = { ...own, startedAt: next.startedAt, offeredAt: next.positionSeconds };
+		heard = undefined;
+		vacate();
+		const { queue, queueIndex } = next;
+		restore(
+			{ ...state.playback, queue, queueIndex, currentTrack: track, context: undefined },
+			next.positionSeconds,
+			next.label
+		);
+	}
+
+	function dismissOffer() {
+		if (!held) return;
+		const own = held;
+		vacate();
+		held = undefined;
+		heard = own.heard;
+		settledAt = Math.max(Date.now(), own.startedAt);
+		restore(ownPlayback(own.playback), own.position);
+		void persist();
+	}
+
+	/** The offered queue is this device's from here on, and what it stood in for is left like any other track. */
+	function adoptOffer() {
+		if (!held) return;
+		const own = held;
+		held = undefined;
+		const left = own.playback.currentTrack;
+		if (left && left.id === own.heard && own.position > 0) report(left.id, own.position);
+		settledAt = Math.max(Date.now(), own.startedAt);
+		state = { ...state, offer: undefined };
+		update({});
 	}
 
 	function seek(seconds: number) {
@@ -1039,34 +1160,10 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			return (startPromise ??= (async () => {
 				const bridge = getBridge();
 				const stored = await (bridge?.local.load() ?? Promise.resolve(defaultState()));
-				set(
-					{
-						...stored.playback,
-						// Sessions are always restored paused, never mid-playback.
-						status: stored.playback.currentTrack ? "paused" : "idle",
-					},
-					0
-				);
-				setPosition(stored.playback.positionSeconds);
-				restoreTo = stored.playback.positionSeconds;
-				ready = true;
 				settings = stored.settings;
-				const current = stored.playback.currentTrack;
-				if (current) {
-					const token = generation;
-					void prepare(current, active, () => token === generation)
-						.then((quality) => {
-							if (!quality || token !== generation) return;
-							preloaded = {
-								track: current,
-								index: stored.playback.queueIndex,
-								deck: active,
-								quality,
-								restored: true,
-							};
-						})
-						.catch(() => undefined);
-				}
+				settledAt = stored.playback.settledAt ?? 0;
+				restore(stored.playback, stored.playback.positionSeconds);
+				ready = true;
 				persistTimer = setInterval(() => {
 					if (state.playback.status === "playing") void persist();
 				}, PERSIST_INTERVAL_MS);
@@ -1091,6 +1188,8 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		enqueue,
 		setQueue,
 		dequeue,
+		offer,
+		dismissOffer,
 		settingsChanged,
 		pause,
 		toggle: () => (["playing", "loading"].includes(state.playback.status) ? pause() : void play()),
