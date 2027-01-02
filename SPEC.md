@@ -118,6 +118,7 @@ It requires a YouTube Music Premium subscription, and refuses an account that ho
 - Highlight and smoothly center the active lyric line during playback. With word timing, fill each word of the active line as it is sung.
 - Draw a parenthesised part of a line as a backing vocal, in smaller text under the lead vocal.
 - Mark every silence of seven seconds or more with three dots that fill until the next line: the intro, a break after a word-synced line ends, and a break an LRC file marks with an empty line.
+- Stop following the song once the user scrolls synchronized lyrics, in the panel and over the window, until they press the button at the bottom that syncs them again. Another song, or closing the lyrics, starts following again.
 - Seek when the user selects a synchronized lyric line.
 - Render an untimed source as a static block, without a highlight or seeking.
 - Credit the source, or the licensor it names, under the lyrics.

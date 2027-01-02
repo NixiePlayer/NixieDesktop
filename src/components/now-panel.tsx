@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Maximize2, Minimize2, Play, X } from "lucide-react";
+import { AudioLines, Maximize2, Minimize2, Play, X } from "lucide-react";
 import { memo, type ReactElement, type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import type { AudioEngine } from "#/lib/audio-engine";
 import { formatDuration } from "#/lib/format";
@@ -41,7 +41,10 @@ export function NowPanel({
 	onClose: () => void;
 }) {
 	const m = useMessages();
-	const { full, moving, refs } = useLyricsMorph(expanded);
+	const track = usePlayback().playback.currentTrack;
+	// Off from the moment the user scrolls synced lyrics until they ask for the song's place again.
+	const [following, setFollowing] = useState(true);
+	const { full, moving, refs } = useLyricsMorph(expanded, following);
 	// On its way back the window still holds the lyrics, whatever the panel is about to show.
 	const shown = full ? "lyrics" : tab;
 	const [lyricsMounted, setLyricsMounted] = useState(tab === "lyrics");
@@ -49,6 +52,14 @@ export function NowPanel({
 	useEffect(() => {
 		if (tab === "lyrics") setLyricsMounted(true);
 	}, [tab]);
+
+	// Another song's lyrics have no place to keep, and neither have hidden ones: the scroller is the
+	// queue's too, and a closed panel forgets where it was.
+	useEffect(() => setFollowing(true), [track?.id, shown]);
+
+	const onUserScroll = () => {
+		if (shown === "lyrics" && track && heldLyrics.get(track.id)?.lines.length) setFollowing(false);
+	};
 
 	return (
 		<aside ref={refs.frame} className={cn("border-border bg-sidebar w-96 border-l", !shown && "hidden")}>
@@ -98,6 +109,7 @@ export function NowPanel({
 				{full && <ShrinkBar leaving={!expanded} onShrink={() => onExpandedChange(false)} />}
 				<OverlayScroll
 					drawn
+					onUserScroll={onUserScroll}
 					viewportRef={refs.scroller}
 					className="min-h-0 flex-1"
 					viewportClassName={full ? "pt-14" : "px-3"}
@@ -114,12 +126,34 @@ export function NowPanel({
 						>
 							{(lyricsMounted || shown === "lyrics") && (
 								<div hidden={shown !== "lyrics"}>
-									<LyricsPane active={shown === "lyrics"} scrollRef={refs.scroller} moving={moving} />
+									<LyricsPane
+										active={shown === "lyrics"}
+										following={following}
+										scrollRef={refs.scroller}
+										moving={moving}
+									/>
 								</div>
 							)}
 							{shown === "queue" && <QueuePane />}
 						</div>
 					</div>
+					{!following && (
+						// Inside the scroller, so the wheel still scrolls over it, and of no height, so it adds no
+						// length. Keyed, since it is somewhere else in the window: it fades in there, not jumps.
+						<div key={String(full)} className="sticky bottom-0 z-10 h-0">
+							<Button
+								variant="secondary"
+								className={cn(
+									"animate-in fade-in border-border absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full px-4 shadow-lg duration-300",
+									full && !expanded && "opacity-0"
+								)}
+								onClick={() => setFollowing(true)}
+							>
+								<AudioLines />
+								{m.shell.syncLyrics}
+							</Button>
+						</div>
+					)}
 				</OverlayScroll>
 			</div>
 		</aside>
@@ -204,10 +238,13 @@ function LyricsTooltip({
 
 function LyricsPane({
 	active,
+	following,
 	scrollRef,
 	moving,
 }: {
 	active: boolean;
+	/** Whether the current line is kept in the middle. Turning it on brings it there. */
+	following: boolean;
 	scrollRef: RefObject<HTMLDivElement | null>;
 	moving: RefObject<boolean>;
 }) {
@@ -237,10 +274,10 @@ function LyricsPane({
 	}, [track]);
 
 	useEffect(() => {
-		if (!active || moving.current) return;
+		if (!active || !following || moving.current) return;
 		if (activeLine < 0) scrollRef.current?.scrollTo({ top: 0 });
 		else scrollRef.current?.querySelector("[data-current]")?.scrollIntoView({ block: "center", behavior: "smooth" });
-	}, [active, activeLine, scrollRef, moving]);
+	}, [active, following, activeLine, scrollRef, moving]);
 
 	if (!track) return <Empty title={m.shell.nothingPlaying} body={m.shell.startTrackForLyrics} />;
 	if (track.episode) return <Empty title={m.shell.noLyrics} body={m.shell.episodeHasNoLyrics} />;

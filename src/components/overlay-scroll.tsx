@@ -39,6 +39,8 @@ function hasRoom(view: HTMLElement, direction: number): boolean {
  * do not flash it. macOS flashes its native bar for any scroll, whoever made it, so a scroller that the
  * app moves by itself asks for the drawn bar there too, with `drawn`.
  *
+ * `onUserScroll` hears those same scrolls, and only from the drawn bar's side: a native one stays silent.
+ *
  * `className` sizes the outer box; `viewportClassName` styles the scrolling element,
  * which is also what `id` and `viewportRef` land on.
  */
@@ -48,6 +50,7 @@ export function OverlayScroll({
 	viewportClassName,
 	viewportRef,
 	drawn = !isMac,
+	onUserScroll,
 	children,
 }: {
 	id?: string;
@@ -55,6 +58,7 @@ export function OverlayScroll({
 	viewportClassName?: string;
 	viewportRef?: Ref<HTMLDivElement>;
 	drawn?: boolean;
+	onUserScroll?: () => void;
 	children: ReactNode;
 }) {
 	if (!drawn) {
@@ -81,15 +85,24 @@ export function OverlayScroll({
 				onPointerEnter={(event) => event.preventBaseUIHandler()}
 				onPointerMove={(event) => event.preventBaseUIHandler()}
 				onWheel={(event) => {
-					if (event.ctrlKey || !hasRoom(event.currentTarget, event.deltaY)) event.preventBaseUIHandler();
+					// A pinch is a wheel with Ctrl, and a sideways swipe drifts a little up or down.
+					const scrolls = !event.ctrlKey && Math.abs(event.deltaY) > Math.abs(event.deltaX);
+					if (!scrolls || !hasRoom(event.currentTarget, event.deltaY)) event.preventBaseUIHandler();
+					else onUserScroll?.();
 				}}
 				onKeyDown={(event) => {
 					if (!hasRoom(event.currentTarget, keyDirection(event))) event.preventBaseUIHandler();
+					else onUserScroll?.();
 				}}
+				onTouchMove={onUserScroll}
 			>
 				{children}
 			</ScrollArea.Viewport>
-			<ScrollBar className="**:data-[slot=scroll-area-thumb]:bg-foreground/25 hover:**:data-[slot=scroll-area-thumb]:bg-foreground/40 z-30 opacity-0 transition-opacity duration-500 hover:opacity-100 hover:duration-150 data-scrolling:opacity-100 data-scrolling:duration-150" />
+			<ScrollBar
+				onPointerDown={onUserScroll}
+				onWheel={onUserScroll}
+				className="**:data-[slot=scroll-area-thumb]:bg-foreground/25 hover:**:data-[slot=scroll-area-thumb]:bg-foreground/40 z-30 opacity-0 transition-opacity duration-500 hover:opacity-100 hover:duration-150 data-scrolling:opacity-100 data-scrolling:duration-150"
+			/>
 		</ScrollArea.Root>
 	);
 }

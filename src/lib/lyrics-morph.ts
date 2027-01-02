@@ -18,10 +18,13 @@ const middle = (box: DOMRect) => box.top + box.height / 2;
  * where the panel had it. The panel's layout only comes back at the end of the way back, which is why
  * `full` outlives `expanded`. A press halfway through turns the animation round where it is.
  *
+ * Lyrics the user scrolled away from the song (`following` off) keep the line they have at the top instead
+ * of bringing the current one to the middle.
+ *
  * `moving` is on while it runs: scrolling to a new line would pull the column off its path, so the pane
  * holds still and catches up at the end.
  */
-export function useLyricsMorph(expanded: boolean) {
+export function useLyricsMorph(expanded: boolean, following: boolean) {
 	const frame = useRef<HTMLElement>(null);
 	const layer = useRef<HTMLDivElement>(null);
 	const header = useRef<HTMLDivElement>(null);
@@ -33,6 +36,12 @@ export function useLyricsMorph(expanded: boolean) {
 	const animations = useRef<Animation[]>([]);
 	/** Where the panel is scrolled to while the window has the lyrics. */
 	const panelScroll = useRef(0);
+	/** Read when the animation ends, by which time the render that started it is out of date. */
+	const centred = useRef(following);
+
+	useLayoutEffect(() => {
+		centred.current = following;
+	}, [following]);
 
 	useLayoutEffect(() => {
 		if (moving.current) {
@@ -67,7 +76,7 @@ export function useLyricsMorph(expanded: boolean) {
 		const room = panel.height - PANEL_HEADER;
 		const width = column.current.offsetWidth;
 		const scale = column.current.getBoundingClientRect().width / width;
-		const line = column.current.querySelector("[data-current]")?.getBoundingClientRect();
+		const line = centred.current ? column.current.querySelector("[data-current]")?.getBoundingClientRect() : undefined;
 
 		// Each side comes to rest with the current line in the middle, as it would after the next line.
 		if (open) {
@@ -120,6 +129,7 @@ export function useLyricsMorph(expanded: boolean) {
 		for (const animation of animations.current) animation.cancel();
 		animations.current = [];
 		moving.current = false;
+		if (!centred.current) return;
 		column.current?.querySelector("[data-current]")?.scrollIntoView({ block: "center", behavior: "smooth" });
 	}
 
