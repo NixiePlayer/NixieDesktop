@@ -1,8 +1,29 @@
 import { ScrollArea } from "@base-ui/react/scroll-area";
-import type { ReactNode, Ref } from "react";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { isMac } from "#/lib/platform";
 import { cn } from "#/lib/utils";
 import { ScrollBar } from "./ui/scroll-area";
+
+const SCROLL_KEYS: Record<string, -1 | 1> = {
+	ArrowUp: -1,
+	PageUp: -1,
+	Home: -1,
+	ArrowDown: 1,
+	PageDown: 1,
+	End: 1,
+};
+
+/** Which way a key scrolls, 0 for none. Space scrolls from the scroller itself, and presses a button inside it. */
+function keyDirection({ key, shiftKey, target, currentTarget }: KeyboardEvent): number {
+	if (key === " " && target === currentTarget) return shiftKey ? -1 : 1;
+	return SCROLL_KEYS[key] ?? 0;
+}
+
+function hasRoom(view: HTMLElement, direction: number): boolean {
+	if (direction < 0) return view.scrollTop > 0;
+	// Fractional scroll positions can rest just short of the end.
+	return direction > 0 && view.scrollHeight - view.clientHeight - view.scrollTop >= 1;
+}
 
 /**
  * A vertical scroller whose bar floats over the content, takes no width and shows only while the user
@@ -15,7 +36,10 @@ import { ScrollBar } from "./ui/scroll-area";
  * it follows the "Always show scrollbars" accessibility setting and falls back to the classic gutter.
  *
  * Base UI marks the bar `data-scrolling` only for user-driven scrolls, so the lyrics following the song
- * do not flash it. `className` sizes the outer box; `viewportClassName` styles the scrolling element,
+ * do not flash it. macOS flashes its native bar for any scroll, whoever made it, so a scroller that the
+ * app moves by itself asks for the drawn bar there too, with `drawn`.
+ *
+ * `className` sizes the outer box; `viewportClassName` styles the scrolling element,
  * which is also what `id` and `viewportRef` land on.
  */
 export function OverlayScroll({
@@ -23,15 +47,17 @@ export function OverlayScroll({
 	className,
 	viewportClassName,
 	viewportRef,
+	drawn = !isMac,
 	children,
 }: {
 	id?: string;
 	className?: string;
 	viewportClassName?: string;
 	viewportRef?: Ref<HTMLDivElement>;
+	drawn?: boolean;
 	children: ReactNode;
 }) {
-	if (isMac) {
+	if (!drawn) {
 		return (
 			<div className={cn("relative", className)}>
 				<div id={id} ref={viewportRef} className={cn("size-full overflow-y-auto", viewportClassName)}>
@@ -46,13 +72,20 @@ export function OverlayScroll({
 			{/* Base UI also counts a pointer that merely moved over the viewport as the user scrolling, until
 			    the next scroll comes to rest, so the first lyric line after the mouse crossed the panel, or
 			    the router's scroll to top after a click, would flash the bar. Wheel, keys, touch and the
-			    thumb drag stay user scrolls; middle-click autoscroll is the one gesture this stops showing. */}
+			    thumb drag stay user scrolls; middle-click autoscroll is the one gesture this stops showing.
+			    A wheel or a key that moves nothing is held back for the same reason. */}
 			<ScrollArea.Viewport
 				id={id}
 				ref={viewportRef}
 				className={cn("size-full outline-none", viewportClassName)}
 				onPointerEnter={(event) => event.preventBaseUIHandler()}
 				onPointerMove={(event) => event.preventBaseUIHandler()}
+				onWheel={(event) => {
+					if (event.ctrlKey || !hasRoom(event.currentTarget, event.deltaY)) event.preventBaseUIHandler();
+				}}
+				onKeyDown={(event) => {
+					if (!hasRoom(event.currentTarget, keyDirection(event))) event.preventBaseUIHandler();
+				}}
 			>
 				{children}
 			</ScrollArea.Viewport>

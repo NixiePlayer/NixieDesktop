@@ -97,6 +97,7 @@ export function NowPanel({
 				</div>
 				{full && <ShrinkBar leaving={!expanded} onShrink={() => onExpandedChange(false)} />}
 				<OverlayScroll
+					drawn
 					viewportRef={refs.scroller}
 					className="min-h-0 flex-1"
 					viewportClassName={full ? "pt-14" : "px-3"}
