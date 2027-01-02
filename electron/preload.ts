@@ -83,6 +83,10 @@ const bridge: NixieBridge = {
 		accountSettings: () => ipcRenderer.invoke("music:account-settings"),
 		deviceQueue: () => ipcRenderer.invoke("music:device-queue"),
 	},
+	home: {
+		edition: () => ipcRenderer.invoke("home:edition"),
+		discoveriesSeen: (page) => ipcRenderer.invoke("home:discoveries-seen", page),
+	},
 	player: {
 		resolve: (trackId: string, quality: AudioQuality) => ipcRenderer.invoke("player:resolve", trackId, quality),
 		onMediaCommand: (listener: (command: MediaCommand) => void) => {

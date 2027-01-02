@@ -107,3 +107,19 @@ describe("queryMusic", () => {
 		expect(charts).toHaveBeenCalledTimes(2);
 	});
 });
+
+describe("homeEdition", () => {
+	const api = async (status: string, edition: () => Promise<unknown>) => {
+		vi.resetModules();
+		Object.assign(globalThis, { window: { nixie: { auth: { state: async () => ({ status }) }, home: { edition } } } });
+		return import("#/lib/api");
+	};
+
+	it("asks nothing while signed out, and answers a failure with no edition", async () => {
+		const edition = vi.fn(async () => ({ startsAt: 1 }));
+		expect(await (await api("signed-out", edition)).homeEdition()).toBeUndefined();
+		expect(edition).not.toHaveBeenCalled();
+		expect(await (await api("authenticated", edition)).homeEdition()).toEqual({ startsAt: 1 });
+		expect(await (await api("authenticated", () => Promise.reject(new Error("no")))).homeEdition()).toBeUndefined();
+	});
+});

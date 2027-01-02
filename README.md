@@ -160,7 +160,9 @@ Now Playing in Control Center. It is a desktop app, not a web page in a frame.
 
 **Library and browsing**
 
-- The home feed with its mood chips and infinite scrolling.
+- A home page that changes twice a day, with your Supermix, your mixes, artists you have not
+  played yet and the latest releases of the ones you do, above YouTube Music's own feed and its mood
+  chips.
 - Explore, including charts per country.
 - Search with live suggestions, and filters for songs, albums, artists and playlists.
 - Album, artist and playlist pages.

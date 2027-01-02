@@ -188,6 +188,42 @@ export interface Page<T> {
 	continuation?: string;
 }
 
+/** One of the supermixes the large card of Home switches between. */
+export interface HomeSupermix {
+	mood: "all" | "energy" | "relax" | "party";
+	playlist: Playlist;
+}
+
+/** An artist suggested because it is close to one the account plays, which `near` names. */
+export interface SimilarArtist {
+	artist: Artist;
+	near: string;
+}
+
+/** One set of discoveries: the artist drawn large, and the smaller cards beside it. */
+export interface HomeDiscoveries {
+	lead: SimilarArtist;
+	songs: Track[];
+	artists: SimilarArtist[];
+}
+
+/**
+ * The top of Home, composed in main from several upstream pages and replaced twice a day. A
+ * block that could not be filled is absent, and nothing else about the page depends on it.
+ */
+export interface HomeEdition {
+	/** Tells one composition from another, since a slot can be given a second one. */
+	id: number;
+	/** When its slot of the day began, in epoch milliseconds. */
+	startsAt: number;
+	shortcuts: MusicEntity[];
+	/** `covers` are of songs in the Supermix, drawn side by side behind its name. */
+	mixes?: { supermixes: HomeSupermix[]; covers: string[]; others: Playlist[] };
+	/** Pages of one block, the first of them on show. Empty when there is nothing to suggest. */
+	discoveries: HomeDiscoveries[];
+	releases: Album[];
+}
+
 export type RepeatMode = "off" | "all" | "one";
 /** What the thumbs say about a track. "indifferent" is upstream's word for neither. */
 export type TrackRating = "like" | "dislike" | "indifferent";
@@ -575,6 +611,12 @@ export interface NixieBridge {
 		accountSettings(): Promise<AccountSetting[]>;
 		/** Undefined when nothing was left on another device, or YouTube Music would not say. */
 		deviceQueue(): Promise<DeviceQueue | undefined>;
+	};
+	home: {
+		/** Undefined when there was nothing to compose one from, which leaves Home upstream's own feed. */
+		edition(): Promise<HomeEdition | undefined>;
+		/** Tells main a page of discoveries was looked at, so that nobody on it is suggested again this week. */
+		discoveriesSeen(page: number): Promise<void>;
 	};
 	player: {
 		resolve(trackId: string, quality: AudioQuality): Promise<ResolvedMedia | UnavailableMedia>;

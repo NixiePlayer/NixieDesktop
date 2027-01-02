@@ -1,6 +1,7 @@
 import type {
 	Album,
 	Artist,
+	HomeEdition,
 	MusicEntity,
 	MusicSection,
 	Page,
@@ -273,6 +274,22 @@ export function homeShelves(page: Page<MusicEntity>, allowFallback: boolean, m: 
 	return sections.filter((section) => section.items.length).sort((a, b) => shelfRank(a.title) - shelfRank(b.title));
 }
 
+const LIBRARY_SHELF = "FEmusic_library_landing";
+const MIXES_SHELF = "FEmusic_mixed_for_you";
+
+/**
+ * The shelves of a feed drawn under an edition: in upstream's order, since the edition is what leads the
+ * page, and without the ones the edition is made of. Those are told by where their "More" goes, which
+ * is the same in every language.
+ */
+export function shelvesUnder(
+	edition: Pick<HomeEdition, "shortcuts" | "mixes">,
+	shelves: MusicSection<MusicEntity>[]
+): MusicSection<MusicEntity>[] {
+	const used = [edition.shortcuts.length && LIBRARY_SHELF, edition.mixes && MIXES_SHELF];
+	return shelves.filter((shelf) => shelf.items.length && !(shelf.more && used.includes(shelf.more.browseId)));
+}
+
 /** The shelves a home feed has grown past its first page, and which feed they belong to. */
 export interface GrownFeed {
 	key: string;
@@ -290,12 +307,17 @@ export function appendPage(
 	state: GrownFeed | undefined,
 	key: string,
 	page: Page<MusicEntity> | undefined,
-	m: Messages
+	m: Messages,
+	/** Whether the lead shelves are pinned to the top of each page, which a feed under an edition does not want. */
+	pinned = true
 ): GrownFeed {
 	if (state && state.key !== key) return state;
 	return {
 		key,
-		shelves: [...(state?.shelves ?? []), ...(page ? homeShelves(page, false, m) : [])],
+		shelves: [
+			...(state?.shelves ?? []),
+			...(page ? (pinned ? homeShelves(page, false, m) : (page.sections ?? [])) : []),
+		],
 		// A page that states no continuation ends the feed, and so does one that never arrived.
 		next: page?.continuation,
 	};

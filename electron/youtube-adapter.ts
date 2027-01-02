@@ -29,7 +29,8 @@ import type {
 	WatchTarget,
 } from "../src/shared/contracts";
 import { diagnosticReason } from "../src/shared/diagnostics";
-import { autoPlaylist, isTrack } from "../src/shared/entities";
+import { autoPlaylist, isAlbum, isArtist, isTrack, toTracks } from "../src/shared/entities";
+import type { Related } from "../src/shared/home-edition";
 import { messagesFor, type Language, type Messages } from "../src/shared/i18n";
 import { isPageId } from "../src/shared/validation";
 import type { SecureResourceRegistry } from "./media-protocol";
@@ -799,6 +800,43 @@ export class YouTubeAdapter {
 				};
 			}
 		}
+	}
+
+	/**
+	 * What upstream lists beside one song: the songs and the artists its "Related" tab holds. The tab has
+	 * a browse id of its own that only the song's watch page states, so this is two requests. Videos are
+	 * skipped as they are on Home. Both halves are raw: `music.getRelated` asserts the layout of the page.
+	 */
+	async related(trackId: string): Promise<Related> {
+		const client = await this.#getClient();
+		const watch = await client.actions.execute("/next", {
+			videoId: trackId,
+			playlistId: `RDAMVM${trackId}`,
+			client: "YTMUSIC",
+			parse: false,
+		});
+		let browseId: string | undefined;
+		walk(watch.data, (node) => {
+			if (!browseId && typeof node.browseId === "string" && node.browseId.startsWith("MPTRt")) browseId = node.browseId;
+		});
+		if (!browseId) return { songs: [], artists: [] };
+		const page = await this.#browse(client, browseId);
+		const items = extractEntities(page?.contents, (url) => this.#resources.registerArtwork(url), true);
+		return { songs: toTracks(items), artists: items.filter((item) => isArtist(item)) };
+	}
+
+	/**
+	 * The releases on an artist's own page, without the second round trip for the top songs that opening
+	 * the page takes. The page names no artist on them, since they are all its own.
+	 */
+	async releases(artist: Pick<Artist, "id" | "name">): Promise<Album[]> {
+		const page = await this.#browse(await this.#getClient(), artist.id);
+		return extractEntities(page?.contents, (url) => this.#resources.registerArtwork(url), true)
+			.filter((item) => isAlbum(item))
+			.map((album) => ({
+				...album,
+				artists: album.artists.length ? album.artists : [{ id: artist.id, name: artist.name }],
+			}));
 	}
 
 	async command(request: MusicCommand): Promise<{ ok: true; id?: string }> {

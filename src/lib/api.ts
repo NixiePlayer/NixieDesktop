@@ -1,5 +1,5 @@
 import { updateStoredState } from "#/lib/stored-state";
-import type { MusicEntity, MusicQuery, Page } from "#/shared/contracts";
+import type { AuthState, HomeEdition, MusicEntity, MusicQuery, NixieBridge, Page } from "#/shared/contracts";
 
 /**
  * One draw of a mix, shared by everything that asks for it. A playlist nobody made ("Mix • Pop punk",
@@ -11,10 +11,11 @@ import type { MusicEntity, MusicQuery, Page } from "#/shared/contracts";
  *
  * Only the auto-generated ones are held. Every other list answers the same rows twice, and one the
  * account can edit has to be refetched after an edit.
- * ponytail: capped rather than expiring. A mix is one list for as long as the app is open, which is
- * the point; give it a clock if a session ever runs long enough for that to read as stale.
+ * Capped, and held for an edition of Home at the longest: the Supermix is on the first screen, and in
+ * an app left open for days it would otherwise be one list for all of them.
  */
 const mixes = new Map<string, Held>();
+const MIX_MAX_AGE_MS = 6 * 60 * 60_000;
 const HOLD_LIMIT = 8;
 
 type Held = { page: Promise<Page<MusicEntity>>; fetchedAt: number };
@@ -55,7 +56,7 @@ export const heldFeeds: { home?: Page<MusicEntity>; explore?: Page<MusicEntity> 
  * two InnerTube round trips paid ahead of every page, preload, suggestion and scroll. `__root` sends
  * every change of status or account through `dropHeldPages`, which is what forgets it.
  */
-let authState: Promise<boolean> | undefined;
+let authState: Promise<AuthState | undefined> | undefined;
 
 /**
  * Everything answered under a session or an account that has since been replaced. `router.invalidate()`
@@ -81,6 +82,34 @@ export function dropHeldPages() {
 const mixKey = (request: MusicQuery) =>
 	request.type === "playlist" && !request.continuation && /^(?:VL)?RD(?!PN$)/.test(request.id) ? request.id : undefined;
 
+function auth(bridge: NixieBridge) {
+	// A failed check is not an answer, so it is asked again by the next query rather than replayed.
+	authState ??= bridge.auth.state().catch(() => {
+		authState = undefined;
+		return undefined;
+	});
+	return authState;
+}
+
+const signedIn = async (bridge: NixieBridge) => (await auth(bridge))?.status === "authenticated";
+
+/** What to call the reader, or undefined when YouTube did not name the account. */
+export async function accountName(): Promise<string | undefined> {
+	return window.nixie && (await auth(window.nixie))?.accountName;
+}
+
+/** Home's edition, or undefined when there is none, which is when Home is upstream's own feed. */
+export async function homeEdition(): Promise<HomeEdition | undefined> {
+	const bridge = window.nixie;
+	if (!bridge || !(await signedIn(bridge))) return;
+	return bridge.home.edition().catch(() => undefined);
+}
+
+/** Nothing on the page waits for this or depends on it. */
+export function discoveriesSeen(page: number) {
+	window.nixie?.home.discoveriesSeen(page).catch(() => undefined);
+}
+
 /**
  * `fresh` skips that hold, and a walk through every page of a mix passes it: the held page carries
  * the continuation token its own walk spends, so a second walk from it would resume nothing.
@@ -90,18 +119,10 @@ export async function queryMusic(request: MusicQuery, fresh = false): Promise<Pa
 	if (!bridge) return { items: [] };
 	// Route loaders still run while the sign-in gate is on screen, so an empty page
 	// beats an upstream failure that would swap the gate for an error boundary.
-	// A failed check is not an answer, so it is asked again by the next query rather than replayed.
-	authState ??= bridge.auth.state().then(
-		(auth) => auth.status === "authenticated",
-		() => {
-			authState = undefined;
-			return false;
-		}
-	);
-	if (!(await authState)) return { items: [] };
+	if (!(await signedIn(bridge))) return { items: [] };
 	if (fresh) return bridge.music.query(request);
 	const mix = mixKey(request);
-	if (mix) return hold(mixes, mix, Infinity, () => bridge.music.query(request));
+	if (mix) return hold(mixes, mix, MIX_MAX_AGE_MS, () => bridge.music.query(request));
 	if (request.type === "artist" && !request.continuation)
 		return hold(artists, request.id, ARTIST_MAX_AGE_MS, () => bridge.music.query(request));
 	return bridge.music.query(request);

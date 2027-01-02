@@ -660,3 +660,76 @@ describe("the queue left on another device", () => {
 		expect(await adapterFor().deviceQueue()).toBeUndefined();
 	});
 });
+
+describe("the page beside a song", () => {
+	const text = (value: string, browseId?: string) => ({
+		runs: [{ text: value, ...(browseId && { navigationEndpoint: { browseEndpoint: { browseId } } }) }],
+	});
+	const thumbnail = {
+		musicThumbnailRenderer: {
+			thumbnail: { thumbnails: [{ url: "https://lh3.googleusercontent.com/a=w120-h120", width: 120, height: 120 }] },
+		},
+	};
+	const tabs = (...ids: string[]) => ({
+		contents: {
+			singleColumnMusicWatchNextResultsRenderer: {
+				tabbedRenderer: {
+					watchNextTabbedResultsRenderer: {
+						tabs: ids.map((browseId) => ({
+							tabRenderer: { title: "Tab", endpoint: { browseEndpoint: { browseId } } },
+						})),
+					},
+				},
+			},
+		},
+	});
+
+	it("reads the page's id off the song's watch page and keeps its songs and artists", async () => {
+		answer = ({ path }) =>
+			path === "/next"
+				? tabs("MPLYt_lyrics", "MPTRt_related")
+				: {
+						contents: {
+							sectionListRenderer: {
+								contents: [
+									{
+										musicCarouselShelfRenderer: {
+											header: { musicCarouselShelfBasicHeaderRenderer: { title: text("Similar artists") } },
+											contents: [
+												{
+													musicTwoRowItemRenderer: {
+														title: text("Placebo", "UCplacebo"),
+														subtitle: text("1M subscribers"),
+														thumbnailRenderer: thumbnail,
+														navigationEndpoint: {
+															browseEndpoint: {
+																browseId: "UCplacebo",
+																browseEndpointContextSupportedConfigs: {
+																	browseEndpointContextMusicConfig: { pageType: "MUSIC_PAGE_TYPE_ARTIST" },
+																},
+															},
+														},
+													},
+												},
+											],
+										},
+									},
+								],
+							},
+						},
+					};
+		const related = await adapterFor().related("song");
+		expect(related.artists.map(({ id, name }) => [id, name])).toEqual([["UCplacebo", "Placebo"]]);
+		expect(related.songs).toEqual([]);
+		expect(sent.map(({ path, body }) => [path, body.videoId ?? body.browseId])).toEqual([
+			["/next", "song"],
+			["/browse", "MPTRt_related"],
+		]);
+	});
+
+	it("asks for nothing more when the song has none", async () => {
+		answer = () => tabs("MPLYt_lyrics");
+		expect(await adapterFor().related("song")).toEqual({ songs: [], artists: [] });
+		expect(sent).toHaveLength(1);
+	});
+});

@@ -39,7 +39,7 @@ It requires a YouTube Music Premium subscription, and refuses an account that ho
 - When the session holds several Google accounts or channels, let the user pick one, and pick again from the account menu without signing out.
 - Never log or expose cookie values.
 - Show signed-in account state and support sign-out.
-- On sign-out, clear the website session and YouTube parser cache.
+- On sign-out, clear the website session, the YouTube parser cache and the home editions.
 
 ## Home and navigation
 
@@ -47,7 +47,10 @@ It requires a YouTube Music Premium subscription, and refuses an account that ho
 - Support browser-style back and forward navigation.
 - Provide a collapsible sidebar with collected playlists and a new-playlist entry point.
 - Provide a global command palette opened by `Command-K` with search and quick navigation.
-- Show a curated home hero and browsable media sections sourced from the YouTube Music home feed.
+- Open Home on an edition composed by Nixie, which changes at 06:00 and 18:00 local time: shortcuts to known music, the Supermix and the account's mixes, music near what the account plays by artists it has not played, and the latest releases of its artists. YouTube Music's own home feed follows, without the shelves the edition already used.
+- Do not suggest an artist again as a discovery within seven days while there are others to suggest.
+- Never change an edition while it is on screen. Offer the next one, and apply it when asked or when Home is opened again.
+- Leave out a block that cannot be filled. With none of them, Home is the YouTube Music home feed.
 - Open albums, artists, and playlists in dedicated detail views.
 
 ## Search
@@ -146,7 +149,7 @@ It requires a YouTube Music Premium subscription, and refuses an account that ho
 ## Local data and privacy
 
 - Operate without a Nixie account, backend, telemetry, analytics, crash uploader, advertising SDK, or media cache.
-- Persist only playback restoration, settings, recent searches, window bounds, account display metadata, logs, and the bounded YouTube parser cache.
+- Persist only playback restoration, settings, recent searches, window bounds, account display metadata, the home edition on show and the next one, when an artist was last suggested in one, the newest releases of the artists the account plays, logs, and the bounded YouTube parser cache.
 - Write local state atomically with user-only file permissions.
 - Recover safely from corrupt state by preserving the corrupt file and loading defaults.
 - Allow the user to clear playback session data or all local data.

@@ -180,7 +180,13 @@ export function TrackLink({
 	);
 }
 
-export function CollectionPlayButton({ collection, className }: { collection: Album | Playlist; className?: string }) {
+export function CollectionPlayButton({
+	collection,
+	className,
+}: {
+	collection: Album | Artist | Playlist;
+	className?: string;
+}) {
 	const engine = usePlayer();
 	const m = useMessages();
 
@@ -234,11 +240,14 @@ export function MediaCard({
 	queue,
 	context,
 	className,
+	caption,
 }: {
 	item: MusicEntity;
 	queue?: Track[];
 	context?: QueueContext;
 	className?: string;
+	/** Replaces the line under the title, for a card that has something better to say than what it is. */
+	caption?: string;
 }) {
 	const engine = usePlayer();
 	const m = useMessages();
@@ -284,7 +293,7 @@ export function MediaCard({
 					<span className="line-clamp-2 text-sm font-medium">{title}</span>
 				</EntityLink>
 				<span className="text-muted-foreground line-clamp-1 text-xs">
-					{artists?.length ? <ArtistLinks artists={artists} /> : entitySubtitle(item, m)}
+					{caption ?? (artists?.length ? <ArtistLinks artists={artists} /> : entitySubtitle(item, m))}
 					{/* A release states its year where upstream gave one. An artist page's own shelves name
 					    no artist at all (the page is the artist), so that line was empty there. */}
 					{isAlbum(item) && item.year && (artists?.length ? ` • ${item.year}` : item.year)}

@@ -12,6 +12,7 @@ import {
 	entitySubtitle,
 	entityTitle,
 	homeShelves,
+	shelvesUnder,
 	isAlbum,
 	isArtist,
 	isPlaylist,
@@ -227,5 +228,34 @@ describe("home feed", () => {
 		expect(appendPage({ key: "", shelves: [], next: "one" }, "", { items: [] }, en).next).toBeUndefined();
 		const failed = appendPage({ key: "", shelves: [shelf], next: "one" }, "", undefined, en);
 		expect(failed).toEqual({ key: "", shelves: [shelf], next: undefined });
+	});
+});
+
+describe("the feed under an edition", () => {
+	const shelf = (title: string, browseId?: string) => ({
+		title,
+		items: [{ id: title, title, artists: [] }],
+		...(browseId && { more: { label: "More", title, browseId, destination: "explore" as const } }),
+	});
+	const shelves = [
+		shelf("Dalla tua raccolta", "FEmusic_library_landing"),
+		shelf("Recap"),
+		shelf("Mixtape per te", "FEmusic_mixed_for_you"),
+		shelf("Album per te"),
+		shelf("Nuove uscite", "FEmusic_new_releases_albums"),
+	];
+	const shortcuts = [{ id: "one", title: "One", artists: [] }];
+	const titles = (list: { title: string }[]) => list.map(({ title }) => title);
+
+	it("keeps upstream's order and leaves out what the edition already shows", () => {
+		const mixes = { supermixes: [], covers: [], others: [] };
+		expect(titles(shelvesUnder({ shortcuts, mixes }, shelves))).toEqual(["Recap", "Album per te", "Nuove uscite"]);
+		expect(titles(shelvesUnder({ shortcuts: [] }, shelves))).toEqual(titles(shelves));
+	});
+
+	it("grows in that order too", () => {
+		const page = { items: [], sections: shelves };
+		expect(titles(appendPage(undefined, "", page, en, false).shelves)).toEqual(titles(shelves));
+		expect(titles(appendPage(undefined, "", page, en).shelves)[0]).toBe("Nuove uscite");
 	});
 });

@@ -65,6 +65,8 @@ import {
 	refusedBrowsers,
 } from "./browser-cookies";
 import { configureRestrictedEvaluator, evaluateRestricted } from "./decipher";
+import { HomeComposer } from "./home-composer";
+import { HomeStore } from "./home-store";
 import { LocalLogger } from "./logger";
 import { LyricsClient } from "./lyrics";
 import { SecureResourceRegistry } from "./media-protocol";
@@ -162,6 +164,7 @@ let quitting = false;
 let stateStore: StateStore;
 let logger: LocalLogger;
 let youtube: YouTubeAdapter;
+let home: HomeComposer;
 let nativeHost: NativeHostServer;
 const resources = new SecureResourceRegistry({
 	log: (message) => void logger.write("error", message),
@@ -471,6 +474,7 @@ async function clearSession() {
 	await refreshInFlight?.catch(() => undefined);
 	await emptyPartition();
 	await rm(linkPath(), { force: true });
+	await home.reset().catch((error: unknown) => logger.failure("home edition clear", error, "warn"));
 	sessionEpoch += 1;
 	refreshedAt = Date.now();
 	identity = {};
@@ -649,7 +653,7 @@ async function authState(
 	lastLogin ??= login;
 	const epoch = sessionEpoch;
 	// The name and the photo are worth one request, not the sign-in gate: an account YouTube will
-	// not describe is still an account, and the menu falls back to naming the service.
+	// not describe is still an account, and the app does without its name.
 	const [account, entitled] = await Promise.all([
 		adapter.account().catch(async (error: unknown) => {
 			await logger.failure("account lookup", error);
@@ -668,7 +672,7 @@ async function authState(
 			epoch !== sessionEpoch
 				? undefined
 				: accountId(who, login, account ? `${account.accountName} ${account.handle ?? ""}` : undefined),
-		accountName: account?.accountName ?? "YouTube Music",
+		accountName: account?.accountName,
 		avatarUrl: account?.avatarUrl,
 	};
 }
@@ -983,6 +987,27 @@ function createAdapter(candidate?: Identity) {
 	return adapter;
 }
 
+/**
+ * Home's editions, read through whichever adapter speaks for the linked account when they are composed.
+ * The key names everything a session is built for, so an edition is never shown to another channel or
+ * under another region, Restricted Mode or language.
+ */
+function createHome() {
+	return new HomeComposer({
+		store: new HomeStore(app.getPath("userData")),
+		sources: {
+			query: (request) => youtube.query(request),
+			related: (trackId) => youtube.related(trackId),
+			releases: (artist) => youtube.releases(artist),
+		},
+		key: async () => {
+			const { region, restricted } = stateStore.snapshot.settings;
+			return JSON.stringify([identity.authUser ?? 0, identity.pageId, region, restricted === true, appLanguage()]);
+		},
+		log: (step, error) => void logger.failure(step, error, "warn"),
+	});
+}
+
 // The reason, never the message: a node fs or net error carries the failing path, which the log must
 // not (AGENTS.md). `EADDRINUSE`, `EACCES` and the like are enough to say what went wrong.
 function logHostFailure(step: string, error: unknown) {
@@ -1230,6 +1255,11 @@ function registerIpc() {
 			await logger.failure("music:device-queue", error, "warn");
 			return undefined;
 		}
+	});
+	handle("home:edition", () => home.edition());
+	handle("home:discoveries-seen", (_event, page) => {
+		if (!Number.isInteger(page)) throw new TypeError("Invalid page of discoveries");
+		return home.discoveriesSeen(page as number);
 	});
 	handle("player:resolve", async (_event, trackId, quality) => {
 		if (typeof trackId !== "string" || !/^[\w-]{1,256}$/.test(trackId)) throw new TypeError("Invalid track ID");
@@ -1688,6 +1718,7 @@ void app
 		// Before the adapter: its warm-up refreshes the cookies, and the refresh asks the host server.
 		await listenNativeHost();
 		youtube = createAdapter();
+		home = createHome();
 		// Before the window too, so a browser connecting while the page loads is not missed: the push
 		// below is guarded and the renderer's own `auth.state()` on mount reads what the refresh left.
 		nativeHost.onChange((sources) => {
