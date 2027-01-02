@@ -364,7 +364,7 @@ export function HorizontalRail({
 	};
 	// Hidden arrows let clicks through to the cards under them; one with keyboard focus shows anyway.
 	const arrow = cn(
-		"absolute inset-y-0 z-10 my-auto rounded-full bg-popover/90 text-popover-foreground shadow-lg ring-1 ring-foreground/10 backdrop-blur-sm hover:bg-accent hover:text-accent-foreground",
+		"absolute inset-y-0 z-10 my-auto rounded-full bg-popover/90 text-popover-foreground shadow-lg ring-1 ring-foreground/10 hover:bg-accent hover:text-accent-foreground",
 		"pointer-events-none opacity-0 transition-opacity group-hover/rail:pointer-events-auto group-hover/rail:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
 		compact ? "size-8" : "size-10 [&_svg:not([class*='size-'])]:size-5"
 	);
