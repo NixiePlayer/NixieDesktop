@@ -1,5 +1,6 @@
 import { toast } from "#/components/ui/toast";
 import { messages } from "#/lib/i18n";
+import { updateStoredState } from "#/lib/stored-state";
 import { isUnavailable, markUnavailable } from "#/lib/unavailable";
 import {
 	MEDIA_ID_LIFETIME_MS,
@@ -52,6 +53,11 @@ export interface AudioEngine {
 	dequeue(index: number): void;
 	pause(): void;
 	toggle(): void;
+	/**
+	 * The settings page saved. The track already prepared takes the new level on its own deck, and is
+	 * resolved again only for a new quality. The one playing keeps its gain: it is fixed for a whole play.
+	 */
+	settingsChanged(settings: Settings): void;
 	/** `unwatched` marks a move nobody in the app saw asked for, which is a hardware media key. */
 	next(unwatched?: boolean): void;
 	previous(unwatched?: boolean): void;
@@ -65,16 +71,23 @@ export interface AudioEngine {
 type Deck = 0 | 1;
 
 interface Preloaded {
-	trackId: string;
+	track: Track;
 	index: number;
 	deck: Deck;
-	gainDb: number;
-	settings: string;
+	quality: Settings["quality"];
 	restored?: boolean;
 }
 
-/** A deck is prepared against these two, so a change to either makes the preloaded deck stale. */
-const settingsKey = (settings: Settings) => `${settings.quality}:${settings.normalization}`;
+/** A preload still resolving. One of an older generation, or that another took the place of, never lands. */
+interface Preloading {
+	track: Track;
+	index: number;
+	token: number;
+	done: Promise<void>;
+}
+
+const gainFor = (lufs: number | undefined, { normalization }: Settings) =>
+	normalization === "off" ? 0 : normalizationGainDb(lufs, normalizationTargets[normalization]);
 
 const PERSIST_INTERVAL_MS = 5000;
 const PREVIOUS_RESTART_SECONDS = 2;
@@ -84,6 +97,20 @@ const PLAY_START_TIMEOUT_MS = 15_000;
  * waits for a moment and recovers on its own; one still waiting after this is a stream that stopped.
  */
 const MEDIA_WAIT_REPORT_MS = 5000;
+/**
+ * How long after a preload failed it is tried again, while the track before it still plays, doubled for
+ * every further failure: soon enough for a track near its end, and only a few requests over a whole one.
+ */
+const PRELOAD_RETRY_MS = 1000;
+const PRELOAD_RETRY_MAX_MS = 60_000;
+/**
+ * This close to the end, a prepared track that is still a right one stays as it is. Replacing it for a new
+ * quality or a new roll of the die takes a resolve and a load, and the boundary would not wait for them.
+ */
+const PRELOAD_KEEP_SECONDS = 10;
+/** How often, and how many times, a context that lost its output is asked to start again. */
+const CONTEXT_RETRY_MS = 1000;
+const CONTEXT_RETRIES = 5;
 
 /**
  * `ended` only fires once the current deck has already drained, and starting a media element takes
@@ -127,7 +154,12 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	let active: Deck = 0;
 	let preloaded: Preloaded | undefined;
 	/** The preload still resolving, which a track that runs out before it lands waits for. */
-	let preloading: Promise<void> | undefined;
+	let preloading: Preloading | undefined;
+	/** When a preload that failed may be tried again. Nothing else would before the track runs out. */
+	let preloadRetryAt: number | undefined;
+	let preloadFailures = 0;
+	/** As the store last had them: read on every play, and told by the settings page in between. */
+	let settings = defaultState().settings;
 	let generation = 0;
 	let ready = false;
 	let startPromise: Promise<void> | undefined;
@@ -137,16 +169,24 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	let persistTimer: ReturnType<typeof setInterval> | undefined;
 	let handoffTimer: ReturnType<typeof setTimeout> | undefined;
 	let loadingTimer: ReturnType<typeof setTimeout> | undefined;
+	let contextTimer: ReturnType<typeof setTimeout> | undefined;
 	let handoff = false;
-	/** The one extension in flight, shared so the boundary never asks for a second radio. */
-	let extending: Promise<boolean> | undefined;
+	/** The one extension in flight for its seed, shared so the boundary never asks for a second radio. */
+	let extending: { seed: string; done: Promise<boolean> } | undefined;
+	/** The active deck played to its end and nothing follows it yet. */
+	let drained = false;
 	/** Set by the callers of `move` nobody watched happen, and read by `play` on the same tick. */
 	let unwatchedMove = false;
 	let restoreTo = 0;
 	/** The last track that started playing, and so the last one YouTube Music was told about. */
 	let heard: string | undefined;
+	/** The track on the active deck was asked for, and has not been reported as started. */
+	let unreported = false;
 	/** When each deck's media was asked for, which is never later than when main minted its id. */
 	const preparedAt: [number, number] = [0, 0];
+	/** The loudness of what each deck was loaded with, absent for an unmeasured stream, and the gain it has. */
+	const loudness: [number | undefined, number | undefined] = [undefined, undefined];
+	const gainsDb: [number, number] = [0, 0];
 	const reusable = (deck: Deck) => Date.now() - preparedAt[deck] < SOURCE_REUSE_MS;
 	/** The generation the one automatic retry after a failed deck runs under. */
 	let recovery = -1;
@@ -224,6 +264,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		element.addEventListener("timeupdate", () => {
 			if (deck !== active || element.paused) return;
 			setPosition(element.currentTime);
+			if (preloadRetryAt !== undefined && Date.now() >= preloadRetryAt) refreshPreload();
 			armHandoff(element);
 		});
 		// A stream that stops arriving mid-track fires `waiting` and then nothing at all: no `error`, since
@@ -240,14 +281,8 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		element.addEventListener("playing", () => clearTimeout(waitTimers[deck]));
 		element.addEventListener("ended", () => {
 			if (deck !== active) return;
-			// A track sought to its end straight after it started runs out while its successor is still
-			// resolving. Waiting for that preload is the rest of one resolve; moving now resolves the same
-			// track a second time from scratch on this deck. A pause meanwhile keeps it paused.
-			if (!preloading) return move("next", true);
-			const token = generation;
-			void preloading.then(() => {
-				if (token === generation && state.playback.status === "playing") move("next", true);
-			});
+			drained = true;
+			advance();
 		});
 		element.addEventListener("error", () => {
 			// The source is what failed, usually an id or a signed URL that expired while nothing played, so
@@ -255,7 +290,11 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			// the fresh resolve, and the next press has to resolve rather than resume this element.
 			preparedAt[deck] = 0;
 			if (preloaded?.deck === deck) preloaded = undefined;
-			if (deck !== active) return;
+			if (deck !== active) {
+				// Emptying a deck fires nothing, so this is the prepared track, which has to be ready again.
+				retryPreload();
+				return;
+			}
 			const { status } = state.playback;
 			// Paused, nothing more: the playhead is kept and the next press resolves a fresh source.
 			if (status === "paused") return;
@@ -319,6 +358,9 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			const contextState: string = context.state;
 			if (contextState === "suspended" || contextState === "interrupted") {
 				reportFailure({ name: "Error", code: `AUDIO_CONTEXT_${contextState.toUpperCase()}` });
+				// A try under way looks at the state again by itself: an output that stops as soon as it starts
+				// would otherwise be asked again without a pause.
+				if (contextTimer === undefined) restartContext(CONTEXT_RETRIES);
 			}
 		});
 		const bus = context.createGain();
@@ -333,39 +375,59 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		master = bus;
 	}
 
+	/**
+	 * A context that lost its output stays stopped until it is asked to start, with the deck frozen and the
+	 * app still saying it plays. The output that takes over can need a moment to appear, hence the tries.
+	 * With none it pauses, which is what the listener hears, and the next press starts the context again.
+	 */
+	function restartContext(tries: number) {
+		contextTimer = undefined;
+		if (!audioContext || audioContext.state === "running" || state.playback.status !== "playing") return;
+		if (!tries) return pause();
+		// Armed first, since it is what says a try is under way to whatever the next line sets off.
+		contextTimer = setTimeout(() => restartContext(tries - 1), CONTEXT_RETRY_MS);
+		audioContext.resume().catch(() => undefined);
+	}
+
 	async function persist() {
 		const bridge = getBridge();
 		if (!bridge || !ready) return;
-		const stored = await bridge.local.load();
-		await bridge.local.save({
+		await updateStoredState(bridge, (stored) => ({
 			...stored,
 			playback: { ...state.playback, positionSeconds: position },
-		});
+		}));
 	}
 
 	/**
-	 * Resolves media, writes the source and the fixed gain, and returns the applied gain.
-	 * The generation check is what stops a late preload from clobbering a deck that has
-	 * since become the active, playing one.
+	 * Resolves media and writes the source and the fixed gain. Answers the quality it asked for, or nothing
+	 * when it came too late.
+	 * The `live` check is what stops a late preload from clobbering a deck that has since become the
+	 * active, playing one, or that was given to another track.
 	 */
-	async function prepare(track: Track, deck: Deck, token: number, settings: Settings): Promise<number | undefined> {
+	async function prepare(track: Track, deck: Deck, live: () => boolean): Promise<Settings["quality"] | undefined> {
 		const bridge = getBridge();
 		if (!bridge) return undefined;
 		const requestedAt = Date.now();
-		const media = await bridge.player.resolve(track.id, settings.quality);
-		if (token !== generation) return undefined;
+		const { quality } = settings;
+		const media = await bridge.player.resolve(track.id, quality);
+		if (!live()) return undefined;
 		if ("unavailable" in media) {
 			markUnavailable(track.id);
 			throw new Unavailable(media.unavailable);
 		}
 		preparedAt[deck] = requestedAt;
-		const target = settings.normalization === "off" ? undefined : normalizationTargets[settings.normalization];
-		const gainDb = target === undefined ? 0 : normalizationGainDb(media.integratedLufs, target);
 		const element = elements[deck];
 		element.src = media.url;
 		element.load();
+		loudness[deck] = media.integratedLufs;
+		setGain(deck);
+		return quality;
+	}
+
+	function setGain(deck: Deck) {
+		const gainDb = gainFor(loudness[deck], settings);
+		gainsDb[deck] = gainDb;
 		gains[deck]?.gain.setValueAtTime(dbToLinear(gainDb), audioContext?.currentTime ?? 0);
-		return gainDb;
 	}
 
 	/**
@@ -384,26 +446,31 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	 * false, never a throw: a radio that will not load costs the extension and nothing else.
 	 */
 	function extendQueue(): Promise<boolean> {
-		return (extending ??= (async () => {
-			const { currentTrack, queue } = state.playback;
-			const last = queue[queue.length - 1];
-			if (!currentTrack || !last) return false;
-			const token = generation;
+		const last = state.playback.queue.at(-1);
+		if (!last) return Promise.resolve(false);
+		if (extending?.seed === last.id) return extending.done;
+		// The queue it was asked for is the one that still ends on its seed, whatever was paused, resumed or
+		// played in the meantime.
+		const wanted = () => state.playback.queue.at(-1)?.id === last.id;
+		const run = { seed: last.id, done: Promise.resolve(false) };
+		extending = run;
+		run.done = (async () => {
 			try {
 				// Settings are read fresh here for the same reason `play` reads them: the settings page
 				// writes straight to the store and has no way back into the engine.
 				const stored = await getBridge()?.local.load();
-				if (!stored || stored.settings.autoplay === false || token !== generation) return false;
+				if (!stored || stored.settings.autoplay === false || !wanted()) return false;
 				// Optional the whole way down like `report`: the engine's own tests run against a bridge
 				// with no music surface at all, and playback has to survive one.
 				const page = await getBridge()?.music?.query?.({ type: "radio", id: last.id });
-				if (!page || token !== generation) return false;
+				if (!page || !wanted()) return false;
 				const held = new Set(state.playback.queue.map((item) => item.id));
 				// An episode's radio is other episodes and a song's is songs, and each keeps to its own: a
 				// podcast queue that ran into music (or the other way round) is the wrong thing to keep going.
+				// A greyed-out row extends nothing, and a radio of only those would ask for the next at once.
 				const rows = page.items
 					.filter(isTrack)
-					.filter((item) => !held.has(item.id) && Boolean(item.episode) === Boolean(last.episode));
+					.filter((item) => !held.has(item.id) && playable(item) && Boolean(item.episode) === Boolean(last.episode));
 				if (!rows.length) return false;
 				update({ queue: [...state.playback.queue, ...rows] });
 				return true;
@@ -411,8 +478,9 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 				return false;
 			}
 		})().finally(() => {
-			extending = undefined;
-		}));
+			if (extending === run) extending = undefined;
+		});
+		return run.done;
 	}
 
 	/**
@@ -421,38 +489,132 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	 * `queueIndex + 1` regardless meant those three all missed the fast path and resolved a stream
 	 * from scratch at the boundary, which is seconds of silence rather than a gap.
 	 */
-	function preloadNext(token: number, settings: Settings) {
+	function preloadNext() {
 		const { queueIndex, queue, repeat, shuffle } = state.playback;
 		const result = nextPlayableIndex(queue, queueIndex, repeat, "next", random, shuffle, playable);
 		if (result.shouldStop) {
+			preloadRetryAt = undefined;
 			// The extension happens here, a whole track before the queue actually runs out, rather than
 			// at the boundary: a radio fetched once the deck has drained is silence for as long as the
 			// round trip takes, while one fetched now leaves time to preload its first row and hand off
 			// to it gaplessly. Re-entering cannot loop, since appended rows are exactly what stops
 			// `nextQueueIndex` reporting `shouldStop` again.
 			void extendQueue().then((grew) => {
-				if (grew && token === generation) preloadNext(token, settings);
+				if (grew) refreshPreload();
 			});
 			return;
 		}
-		const upcoming = queue[result.index];
-		if (!upcoming) return;
+		preloadRow(result.index);
+	}
+
+	function preloadRow(index: number) {
+		const track = state.playback.queue[index];
+		if (!track) return;
 		const deck = active === 0 ? 1 : 0;
-		const pending = prepare(upcoming, deck, token, settings)
-			.then((gainDb) => {
-				if (gainDb === undefined || token !== generation) return;
-				preloaded = { trackId: upcoming.id, index: result.index, deck, gainDb, settings: settingsKey(settings) };
+		preloadRetryAt = undefined;
+		const run: Preloading = { track, index, token: generation, done: Promise.resolve() };
+		preloading = run;
+		const live = () => preloading === run && run.token === generation;
+		run.done = prepare(track, deck, live)
+			.then((quality) => {
+				// The row is read off the run, since a queue edit meanwhile can have moved it.
+				if (quality && live()) preloaded = { track, index: run.index, deck, quality };
 			})
 			.catch((error: unknown) => {
-				preloaded = undefined;
+				if (!live()) return;
+				if (!(error instanceof Unavailable)) {
+					retryPreload();
+					return;
+				}
 				// The refused row is marked now, so asking again prepares the one after it. Each pass marks
 				// one more row, which is what keeps this from repeating.
-				if (error instanceof Unavailable && token === generation) preloadNext(token, settings);
+				preloaded = undefined;
+				preloadNext();
 			})
 			.finally(() => {
-				if (preloading === pending) preloading = undefined;
+				if (preloading === run) preloading = undefined;
 			});
-		preloading = pending;
+	}
+
+	function retryPreload() {
+		preloadRetryAt = Date.now() + Math.min(PRELOAD_RETRY_MS * 2 ** preloadFailures++, PRELOAD_RETRY_MAX_MS);
+	}
+
+	/** The row that follows now, `held` being the track prepared when that was last decided. */
+	function followingIndex(held: Track): number | undefined {
+		const { queueIndex, queue, repeat, shuffle } = state.playback;
+		if (shuffle && repeat !== "one" && queue.length > 1) {
+			const index = queue.indexOf(held);
+			return index === queueIndex || !playable(held) ? undefined : index;
+		}
+		const result = nextPlayableIndex(queue, queueIndex, repeat, "next", random, shuffle, playable);
+		return result.shouldStop ? undefined : result.index;
+	}
+
+	/**
+	 * Makes the prepared track the one that follows now, after anything that can change which that is: an
+	 * edit of the queue, repeat, shuffle. Left alone, the boundary plays the wrong track, or finds the
+	 * right one not loaded and is silent for as long as a resolve takes. A row that still follows is only
+	 * pointed at again. Under shuffle any row does, so the roll already made stands, unless it was made
+	 * before shuffle was on.
+	 */
+	function refreshPreload(reroll = false) {
+		preloadRetryAt = undefined;
+		// A restored session, or a queue edited while paused on an empty deck: `play` prepares what follows.
+		if (!audioContext || preloaded?.restored) return;
+		if (state.playback.status !== "loading" && !elements[active].src) return;
+		// Both at once is a track being prepared again for a new quality: one row, held twice.
+		const resolving = preloading?.token === generation ? preloading : undefined;
+		const held = preloaded ?? resolving;
+		const { duration, currentTime } = elements[active];
+		const ending = duration - currentTime < PRELOAD_KEEP_SECONDS;
+		if (held && (!reroll || ending)) {
+			const index = followingIndex(held.track);
+			if (index !== undefined && state.playback.queue[index]?.id === held.track.id) {
+				if (preloaded) preloaded.index = index;
+				if (resolving) resolving.index = index;
+				// Good to play until the new stream replaces it, so it stays held meanwhile.
+				if (preloaded && !resolving && preloaded.quality !== settings.quality && !ending) preloadRow(index);
+				return;
+			}
+		}
+		preloaded = undefined;
+		preloading = undefined;
+		clearHandoff();
+		preloadNext();
+	}
+
+	/**
+	 * The active deck ran out. A track sought to its end straight after it started does so while its
+	 * successor is still resolving: waiting for that preload is the rest of one resolve, while moving now
+	 * resolves the same track a second time from scratch on this deck. A pause meanwhile keeps it paused.
+	 */
+	function advance() {
+		const token = generation;
+		if (preloaded || preloading?.token !== token) return move("next", true);
+		void preloading.done.then(() => {
+			// A seek back meanwhile took the track off its end.
+			if (drained && token === generation && state.playback.status === "playing") advance();
+		});
+	}
+
+	/** Cancels the start under way, and not the preload: the track it follows is still the current one. */
+	function renewGeneration() {
+		const kept = preloading?.token === generation ? preloading : undefined;
+		generation += 1;
+		if (kept) kept.token = generation;
+		return generation;
+	}
+
+	/** The current track is heard from here on, whichever way its start went. */
+	function begin(current: Track) {
+		set({ status: "playing" }, gainsDb[active]);
+		// An output lost while the deck was starting said so before there was anything to start again.
+		if (contextTimer === undefined) restartContext(CONTEXT_RETRIES);
+		if (!unreported) return;
+		unreported = false;
+		heard = current.id;
+		report(current.id, 0);
 	}
 
 	function clearHandoff() {
@@ -539,7 +701,9 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			reusable(active) &&
 			!preloaded?.restored
 		) {
-			const token = ++generation;
+			// It ran out while the next one was still resolving: starting it again would replay it.
+			if (drained && (preloaded || preloading?.token === generation)) return move("next");
+			const token = renewGeneration();
 			set({ status: "loading", errorMessage: undefined });
 			armLoadingTimeout(token);
 			try {
@@ -551,7 +715,9 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 				const deck = active;
 				await elements[deck].play();
 				if (token !== generation) return elements[deck].pause();
-				set({ status: "playing" });
+				begin(current);
+				// One that failed, or was never asked for because the start was cancelled, is asked for now.
+				refreshPreload();
 			} catch (error) {
 				if (token !== generation) return;
 				reportFailure(error);
@@ -572,10 +738,22 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		if (outgoing && outgoing.id !== current.id && outgoing.id === heard && position > 0) report(outgoing.id, position);
 
 		const token = ++generation;
-		const fastPath = preloaded?.trackId === current.id && reusable(preloaded.deck) ? preloaded : undefined;
+		// A restored track of another quality was never heard, so it can be resolved again at no cost.
+		const fastPath =
+			preloaded?.track.id === current.id &&
+			reusable(preloaded.deck) &&
+			!(preloaded.restored && preloaded.quality !== settings.quality)
+				? preloaded
+				: undefined;
+		// Without an argument this is the same play going on, on a fresh source: not another one to report.
+		if (track || heard !== current.id) unreported = true;
+		drained = false;
 		// Consumed on this tick, whichever path is taken: a `move` landing while this start still awaits
 		// would otherwise decide the same preload again and replay the track it just started.
 		preloaded = undefined;
+		preloading = undefined;
+		preloadRetryAt = undefined;
+		preloadFailures = 0;
 		// A handoff starts the next deck before the current track has finished, so the deck it leaves
 		// is left running and plays its own tail out under the new one. Every other switch stops it.
 		// Nothing else claims that deck in the meantime: `preloadNext` only reaches it after a resolve,
@@ -585,7 +763,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		// The slow path still holds the outgoing source here, and a pause before `prepare` writes the new
 		// one would otherwise let the paused fast path resume the old track under the new one's title.
 		if (!fastPath) preparedAt[active] = 0;
-		if (fastPath) gains[active]?.gain.setValueAtTime(dbToLinear(fastPath.gainDb), audioContext?.currentTime ?? 0);
+		if (fastPath) setGain(active);
 		// Resuming the current track without an explicit argument keeps the live playhead. The snapshot's
 		// `positionSeconds` is not it: `timeupdate` and `pause` never write there, so a fresh source for a
 		// track paused minutes in would otherwise start back where the session was restored.
@@ -611,7 +789,6 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		// The preloaded deck starts on this tick. Everything awaited below, the settings round trip and
 		// the render of the track change React slips in while it waits, took about half the handoff
 		// lead when measured, which is what left a gap between two tracks whenever the page was busy.
-		// Settings that went stale under the preload restart it below on a fresh source instead.
 		const started = fastPath ? elements[active].play() : undefined;
 		started?.catch(() => undefined);
 		armLoadingTimeout(token);
@@ -624,27 +801,25 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			if (token !== generation) return;
 			// Without a bridge there is nothing to resolve media against, so this cannot play.
 			if (!stored) return set({ status: "error", errorMessage: messages().shell.noBridge });
-			const settings = stored.settings;
-			const fresh = fastPath?.settings === settingsKey(settings) ? fastPath : undefined;
+			settings = stored.settings;
 			startStage = "RESOLVE";
-			const preparing = fresh ? fresh.gainDb : prepare(current, active, token, settings);
+			const preparing = fastPath ?? prepare(current, active, () => token === generation);
 			// Asked for alongside this start rather than after it, and only once this track's own resolve
 			// is on its way, so a track sought to its end right after a slow start still finds its
 			// successor ready, or at least already resolving.
-			preloadNext(token, settings);
-			const gainDb = await preparing;
-			if (token !== generation || gainDb === undefined) return;
+			refreshPreload();
+			// Only a store written behind the engine's back finds a started deck at another level.
+			if (fastPath && gainsDb[active] !== gainFor(loudness[active], settings)) setGain(active);
+			if (!(await preparing) || token !== generation) return;
 			startStage = "AUDIO_CONTEXT";
 			await audioContext?.resume();
 			if (token !== generation) return;
 			startStage = "MEDIA";
 			const deck = active;
-			await (fresh ? started : elements[deck].play());
+			await (started ?? elements[deck].play());
 			if (token !== generation) return elements[deck].pause();
-			set({ status: "playing" }, gainDb);
+			begin(current);
 			void persist();
-			heard = current.id;
-			report(current.id, 0);
 			// Repeat "one" advances on its own onto the track already playing, which is not news.
 			if (unwatched && current.id !== outgoing?.id) announce(current);
 		} catch (error) {
@@ -678,7 +853,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	function pause() {
 		clearHandoff();
 		clearLoadingTimeout();
-		if (state.playback.status === "loading") generation += 1;
+		if (state.playback.status === "loading") renewGeneration();
 		elements[active]?.pause();
 		set({ status: "paused" });
 		void persist();
@@ -690,7 +865,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		// rolling a second one here would land somewhere else and throw the prepared deck away.
 		const decided =
 			// The restored preload holds the current row on the active deck, so it decides nothing.
-			direction === "next" && preloaded && !preloaded.restored && queue[preloaded.index]?.id === preloaded.trackId
+			direction === "next" && preloaded && !preloaded.restored && queue[preloaded.index]?.id === preloaded.track.id
 				? preloaded.index
 				: undefined;
 		const result =
@@ -706,7 +881,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			// the re-entry so the track the queue reached on its own still announces itself.
 			pause();
 			const token = generation;
-			void extending?.then((grew) => {
+			void extending?.done.then((grew) => {
 				if (grew && token === generation) move("next", unwatched);
 			});
 			return;
@@ -760,6 +935,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		}
 		const cut = at === "next" ? queueIndex + 1 : queue.length;
 		update({ queue: [...queue.slice(0, cut), ...copies, ...queue.slice(cut)] });
+		refreshPreload();
 	}
 
 	/**
@@ -768,9 +944,8 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 	 * deck and restarted it under the listener for no change of track at all. Only the rows, the index
 	 * into them and the context change here; the deck plays on untouched.
 	 *
-	 * The prepared deck belongs to the queue being replaced, so it is dropped and the new next row is
-	 * prepared in its place, which is what keeps the handoff at the end of this track gapless. Settings
-	 * are read fresh for the same reason `play` reads them.
+	 * The prepared deck belongs to the queue being replaced, so the new next row is prepared in its place,
+	 * which is what keeps the handoff at the end of this track gapless.
 	 */
 	function setQueue(queue: Track[], context?: QueueContext) {
 		const current = state.playback.currentTrack;
@@ -779,15 +954,8 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		// row, so the current track heads it. Every caller so far passes a queue that opens on it.
 		const found = queue.findIndex((item) => item.id === current.id);
 		const rows = found >= 0 ? queue : [current, ...queue];
-		preloaded = undefined;
 		update({ queue: rows, queueIndex: Math.max(0, found), context: context ?? state.playback.context });
-		const token = generation;
-		void getBridge()
-			?.local.load()
-			.then((stored) => {
-				if (stored && token === generation) preloadNext(token, stored.settings);
-			})
-			.catch(() => undefined);
+		refreshPreload();
 	}
 
 	/**
@@ -801,6 +969,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		const next = queue.filter((_, position) => position !== index);
 		if (index !== queueIndex) {
 			update({ queue: next, queueIndex: index < queueIndex ? queueIndex - 1 : queueIndex });
+			refreshPreload();
 			return;
 		}
 
@@ -826,11 +995,25 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		clearHandoff();
 		const element = elements[active];
 		if (element?.src) element.currentTime = seconds;
+		// A track that ran out has stopped its deck, which a seek alone does not start again.
+		if (drained && state.playback.status === "playing") void element.play().catch(() => undefined);
+		drained = false;
 		// A source still loading resets the element when its metadata lands, so the seek is carried over
 		// to it rather than written onto the element being replaced and lost.
 		restoreTo = state.playback.status === "loading" ? seconds : 0;
 		setPosition(seconds);
 		set({ positionSeconds: seconds });
+	}
+
+	function settingsChanged(next: Settings) {
+		const requality = next.quality !== settings.quality;
+		settings = next;
+		// A track still on its way to its first sample has no level yet to keep.
+		if (state.playback.status === "loading" && unreported) setGain(active);
+		if (!requality) return;
+		// One still resolving in the old quality is not worth waiting for.
+		if (preloading?.token === generation) preloadRow(preloading.index);
+		else refreshPreload();
 	}
 
 	function update(patch: Partial<PlaybackSnapshot>) {
@@ -867,18 +1050,18 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 				setPosition(stored.playback.positionSeconds);
 				restoreTo = stored.playback.positionSeconds;
 				ready = true;
+				settings = stored.settings;
 				const current = stored.playback.currentTrack;
 				if (current) {
 					const token = generation;
-					void prepare(current, active, token, stored.settings)
-						.then((gainDb) => {
-							if (gainDb === undefined || token !== generation) return;
+					void prepare(current, active, () => token === generation)
+						.then((quality) => {
+							if (!quality || token !== generation) return;
 							preloaded = {
-								trackId: current.id,
+								track: current,
 								index: stored.playback.queueIndex,
 								deck: active,
-								gainDb,
-								settings: settingsKey(stored.settings),
+								quality,
 								restored: true,
 							};
 						})
@@ -895,6 +1078,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			waitTimers.forEach((timer) => clearTimeout(timer));
 			clearHandoff();
 			clearLoadingTimeout();
+			clearTimeout(contextTimer);
 			elements.forEach((element) => element.pause());
 			void audioContext?.close();
 			listeners.clear();
@@ -907,6 +1091,7 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 		enqueue,
 		setQueue,
 		dequeue,
+		settingsChanged,
 		pause,
 		toggle: () => (["playing", "loading"].includes(state.playback.status) ? pause() : void play()),
 		next: (unwatched) => move("next", unwatched),
@@ -921,11 +1106,16 @@ export function createAudioEngine(deps: AudioEngineDeps = {}): AudioEngine {
 			update({ volume });
 		},
 
-		toggleShuffle: () => update({ shuffle: !state.playback.shuffle }),
+		toggleShuffle() {
+			update({ shuffle: !state.playback.shuffle });
+			refreshPreload(state.playback.shuffle && state.playback.repeat !== "one");
+		},
 
-		cycleRepeat: () =>
+		cycleRepeat() {
 			update({
 				repeat: state.playback.repeat === "off" ? "all" : state.playback.repeat === "all" ? "one" : "off",
-			}),
+			});
+			refreshPreload();
+		},
 	};
 }

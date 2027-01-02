@@ -75,6 +75,7 @@ function harness(
 		radioDelay?: number;
 		/** Track ids upstream refuses, answered with this reason. */
 		refuse?: string[];
+		random?: () => number;
 		context?: { state?: AudioContextState; resume?: () => Promise<void> };
 	} = {}
 ): Harness {
@@ -140,7 +141,7 @@ function harness(
 
 	const deps: AudioEngineDeps = {
 		bridge,
-		random: () => 0,
+		random: options.random ?? (() => 0),
 		createAudio: () => audio[created++] as unknown as HTMLAudioElement,
 		createAudioContext: () =>
 			(audioContext = Object.assign(new EventTarget(), {
@@ -222,7 +223,7 @@ describe("audio engine", () => {
 		expect(engine.getSnapshot().gainDb).toBe(0);
 	});
 
-	it("re-prepares a preloaded deck when the settings changed under it", async () => {
+	it("corrects the gain of a preloaded deck when the store changed unannounced", async () => {
 		const { engine, audio, stored, resolve } = harness();
 		await engine.start();
 		const queue = [track("t1"), track("t2")];
@@ -234,8 +235,9 @@ describe("audio engine", () => {
 		stored.settings.normalization = "off";
 		await engine.play(queue[1], queue);
 
-		// Deck 1 holds t2 at the old gain, so the fast path must be discarded.
-		expect(resolve.mock.calls.length).toBe(resolvedBefore + 1);
+		// The source is right whatever the level, so the deck keeps it: loading it again would start the
+		// track a second time under the listener.
+		expect(resolve.mock.calls.length).toBe(resolvedBefore);
 		expect(engine.getSnapshot().gainDb).toBe(0);
 	});
 
@@ -1103,5 +1105,431 @@ describe("audio engine", () => {
 
 		expect(playback).toMatchObject({ status: "idle", queueIndex: -1, queue: [] });
 		expect(playback.currentTrack).toBeUndefined();
+	});
+
+	/** Plays the first row with the second already prepared on the idle deck. */
+	async function playing(ids: string[], options: Parameters<typeof harness>[0] = {}) {
+		const h = harness(options);
+		await h.engine.start();
+		const queue = ids.map((id) => track(id));
+		await h.engine.play(queue[0], queue);
+		if (!options.resolveDelay) await settle();
+		return { ...h, queue };
+	}
+	const settle = () => new Promise((done) => setTimeout(done, 0));
+	const resolved = (h: Harness) => h.resolve.mock.calls.map(([id]) => id);
+
+	it("gives the prepared track the new normalization without loading it again", async () => {
+		const h = await playing(["t1", "t2"]);
+		h.stored.settings.normalization = "quiet";
+		h.engine.settingsChanged(h.stored.settings);
+		expect(h.gains[1]?.value).toBeCloseTo(10 ** (-6 / 20), 5);
+
+		h.engine.next();
+		// Already on the tick the deck starts, so not one sample of it plays at the old level.
+		expect(h.gains[2]?.value).toBeCloseTo(10 ** (-11 / 20), 5);
+		expect(h.audio[1].played).toBe(1);
+		await vi.waitFor(() => expect(h.engine.getSnapshot().playback.status).toBe("playing"));
+		expect(h.engine.getSnapshot().gainDb).toBeCloseTo(-11, 5);
+		expect(h.audio[1].loaded).toBe(1);
+		expect(resolved(h)).toEqual(["t1", "t2"]);
+	});
+
+	it("normalizes a preload that lands after the setting changed to the new level", async () => {
+		const h = await playing(["t1", "t2"], { resolveDelay: 20 });
+		h.stored.settings.normalization = "quiet";
+		h.engine.settingsChanged(h.stored.settings);
+		await vi.waitFor(() => expect(h.audio[1].src).toContain("t2"));
+		await settle();
+		h.engine.next();
+		expect(h.gains[2]?.value).toBeCloseTo(10 ** (-11 / 20), 5);
+	});
+
+	it("prepares the next track again when the quality changes, and can still hand off meanwhile", async () => {
+		const h = await playing(["t1", "t2", "t3"]);
+		h.stored.settings.quality = "low";
+		h.engine.settingsChanged(h.stored.settings);
+		expect(h.resolve.mock.lastCall).toEqual(["t2", "low"]);
+		h.engine.next();
+		expect(h.audio[1].played).toBe(1);
+		await settle();
+		// The late answer did not reload the deck that is playing by now.
+		expect(h.audio[1].loaded).toBe(1);
+		expect(h.engine.getSnapshot().playback.currentTrack?.id).toBe("t2");
+	});
+
+	it("prepares a track queued to play next in place of the one that was", async () => {
+		const h = await playing(["t1", "t2"]);
+		h.engine.enqueue([track("t9")], "next");
+		await settle();
+		expect(h.audio[1].src).toContain("t9");
+		h.engine.next();
+		expect(h.audio[1].played).toBe(1);
+		expect(h.engine.getSnapshot().playback.currentTrack?.id).toBe("t9");
+	});
+
+	it("keeps the prepared track when an edit does not change what follows", async () => {
+		const h = await playing(["t1", "t2", "t3"]);
+		h.engine.enqueue([track("t9")], "end");
+		h.engine.dequeue(2);
+		await settle();
+		expect(resolved(h)).toEqual(["t1", "t2"]);
+		h.engine.next();
+		expect(h.audio[1].played).toBe(1);
+	});
+
+	it("still hands off to the prepared track when an earlier row is removed", async () => {
+		const h = harness();
+		await h.engine.start();
+		const queue = ["t0", "t1", "t2"].map((id) => track(id));
+		await h.engine.play(queue[1], queue);
+		await settle();
+		h.engine.dequeue(0);
+		h.engine.next();
+		expect(h.audio[1].played).toBe(1);
+		expect(h.engine.getSnapshot().playback).toMatchObject({ queueIndex: 1, currentTrack: { id: "t2" } });
+		expect(resolved(h)).toEqual(["t1", "t2"]);
+	});
+
+	it("prepares the row after the one that was removed", async () => {
+		const h = await playing(["t1", "t2", "t3"]);
+		h.engine.dequeue(1);
+		await settle();
+		expect(h.audio[1].src).toContain("t3");
+	});
+
+	it("drops a preload still resolving when the queue changes under it", async () => {
+		const h = await playing(["t1", "t2"], { resolveDelay: 20 });
+		h.resolve.mockImplementationOnce(async () => ({
+			url: "nixie://app/media/t9",
+			fingerprint: { itag: 251, mimeType: "audio/webm", codec: "opus", bitrate: 128000, durationMs: 200000 },
+			integratedLufs: -8,
+		}));
+		h.engine.enqueue([track("t9")], "next");
+		await new Promise((done) => setTimeout(done, 40));
+		// t2 answered last, and must not have taken the deck from t9.
+		expect(h.audio[1].src).toContain("t9");
+	});
+
+	it("replays the track when repeat one is chosen after the next one was prepared", async () => {
+		const h = await playing(["t1", "t2"]);
+		h.engine.cycleRepeat();
+		h.engine.cycleRepeat();
+		await settle();
+		expect(h.audio[1].src).toContain("t1");
+		h.audio[0].dispatch("ended");
+		expect(h.engine.getSnapshot().playback.currentTrack?.id).toBe("t1");
+	});
+
+	it("goes back to the row below when shuffle is turned off", async () => {
+		const h = harness({ random: () => 0.9 });
+		h.stored.playback.shuffle = true;
+		await h.engine.start();
+		const queue = ["t1", "t2", "t3"].map((id) => track(id));
+		await h.engine.play(queue[1], queue);
+		await settle();
+		expect(h.audio[1].src).toContain("t1");
+		h.engine.toggleShuffle();
+		await settle();
+		expect(h.audio[1].src).toContain("t3");
+		h.engine.next();
+		expect(h.engine.getSnapshot().playback.currentTrack?.id).toBe("t3");
+	});
+
+	it("prepares the next track after a pause and resume cancelled its preload", async () => {
+		const h = await playing(["t1", "t2"], { resolveDelay: 20 });
+		h.engine.pause();
+		await h.engine.play();
+		await vi.waitFor(() => expect(h.audio[1].src).toContain("t2"));
+	});
+
+	it("tries a preload that failed again, not on every tick", async () => {
+		vi.useFakeTimers();
+		const h = harness();
+		await h.engine.start();
+		const queue = [track("t1"), track("t2")];
+		const answer = h.resolve.getMockImplementation() as (id: string) => Promise<unknown>;
+		h.resolve.mockImplementation(async (id: string) => {
+			if (id === "t2") throw new Error("offline");
+			return answer(id);
+		});
+		await h.engine.play(queue[0], queue);
+		await vi.advanceTimersByTimeAsync(0);
+		h.audio[0].dispatch("timeupdate");
+		// A minute of ticks: a second after the first failure, then two, four, eight, sixteen.
+		for (let tick = 0; tick < 240; tick++) {
+			await vi.advanceTimersByTimeAsync(250);
+			h.audio[0].dispatch("timeupdate");
+		}
+		expect(resolved(h).filter((id) => id === "t2")).toHaveLength(6);
+
+		h.resolve.mockImplementation(answer);
+		await vi.advanceTimersByTimeAsync(32_000);
+		h.audio[0].dispatch("timeupdate");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.audio[1].src).toContain("t2");
+		h.engine.dispose();
+	});
+
+	it("prepares the next track again when its deck fails while it waits", async () => {
+		vi.useFakeTimers();
+		const h = harness();
+		await h.engine.start();
+		const queue = [track("t1"), track("t2")];
+		await h.engine.play(queue[0], queue);
+		await vi.advanceTimersByTimeAsync(0);
+		h.audio[1].dispatch("error");
+		await vi.advanceTimersByTimeAsync(1000);
+		h.audio[0].dispatch("timeupdate");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.audio[1].loaded).toBe(2);
+		h.engine.dispose();
+	});
+
+	it("starts a context again that lost its output under a playing deck", async () => {
+		const resume = vi.fn(async () => {});
+		const h = await playing(["t1"], { context: { resume } });
+		resume.mockClear();
+		const context = h.audioContext()!;
+		resume.mockImplementation(async () => {
+			context.state = "running";
+		});
+		context.state = "suspended";
+		context.dispatchEvent(new Event("statechange"));
+		await settle();
+		expect(resume).toHaveBeenCalledTimes(1);
+		expect(h.engine.getSnapshot().playback.status).toBe("playing");
+	});
+
+	it("pauses when the context will not start again, rather than saying it plays", async () => {
+		vi.useFakeTimers();
+		const resume = vi.fn(async () => {});
+		const h = harness({ context: { resume } });
+		await h.engine.start();
+		await h.engine.play(track("t1"), [track("t1")]);
+		const context = h.audioContext()!;
+		context.state = "suspended";
+		context.dispatchEvent(new Event("statechange"));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(h.engine.getSnapshot().playback.status).toBe("paused");
+		h.engine.dispose();
+	});
+
+	it("does not ask a context that stops as soon as it starts again without a pause", async () => {
+		vi.useFakeTimers();
+		let context: (EventTarget & { state: string }) | undefined;
+		const resume = vi.fn(async () => {
+			if (context?.state !== "suspended") return;
+			for (const state of ["running", "suspended"]) {
+				context.state = state;
+				context.dispatchEvent(new Event("statechange"));
+			}
+		});
+		const h = harness({ context: { resume } });
+		await h.engine.start();
+		await h.engine.play(track("t1"), [track("t1")]);
+		context = h.audioContext()!;
+		resume.mockClear();
+		context.state = "suspended";
+		context.dispatchEvent(new Event("statechange"));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(resume).toHaveBeenCalledTimes(5);
+		expect(h.engine.getSnapshot().playback.status).toBe("paused");
+		h.engine.dispose();
+	});
+
+	it("leaves a context that stops while nothing plays alone", async () => {
+		const resume = vi.fn(async () => {});
+		const h = await playing(["t1"], { context: { resume } });
+		h.engine.pause();
+		resume.mockClear();
+		h.audioContext()!.state = "suspended";
+		h.audioContext()!.dispatchEvent(new Event("statechange"));
+		await settle();
+		expect(resume).not.toHaveBeenCalled();
+	});
+
+	it("keeps the new quality for the next track through a pause and resume", async () => {
+		const h = await playing(["t1", "t2"]);
+		const answer = h.resolve.getMockImplementation() as (id: string) => Promise<unknown>;
+		h.resolve.mockImplementation(async (id: string) => {
+			await new Promise((done) => setTimeout(done, 20));
+			return answer(id);
+		});
+		h.stored.settings.quality = "low";
+		h.engine.settingsChanged(h.stored.settings);
+		h.engine.pause();
+		await h.engine.play();
+		await vi.waitFor(() => expect(h.audio[1].loaded).toBe(2));
+		// One resolve for the change, not another for the resume.
+		expect(h.resolve.mock.calls.filter(([id]) => id === "t2").map(([, quality]) => quality)).toEqual(["high", "low"]);
+	});
+
+	it("leaves the prepared track alone when the quality changes just before it starts", async () => {
+		const h = await playing(["t1", "t2"]);
+		h.audio[0].duration = 200;
+		h.audio[0].currentTime = 197;
+		h.stored.settings.quality = "low";
+		h.engine.settingsChanged(h.stored.settings);
+		expect(resolved(h)).toEqual(["t1", "t2"]);
+	});
+
+	it("resolves a restored track again when the quality changed while it resolved", async () => {
+		const h = harness({ resolveDelay: 10 });
+		const current = track("t1");
+		Object.assign(h.stored.playback, { currentTrack: current, queue: [current], queueIndex: 0, positionSeconds: 7 });
+		await h.engine.start();
+		h.stored.settings.quality = "low";
+		h.engine.settingsChanged(h.stored.settings);
+		await new Promise((done) => setTimeout(done, 20));
+		await h.engine.play();
+		expect(h.resolve.mock.calls).toEqual([
+			["t1", "high"],
+			["t1", "low"],
+		]);
+	});
+
+	it("asks for the next track once however often it is paused while that resolves", async () => {
+		const h = await playing(["t1", "t2"], { resolveDelay: 20 });
+		for (let press = 0; press < 8; press++) h.engine.toggle();
+		await vi.waitFor(() => expect(h.audio[1].src).toContain("t2"));
+		expect(resolved(h)).toEqual(["t1", "t2"]);
+	});
+
+	it("keeps the prepared replay of a lone row that repeats under shuffle", async () => {
+		const h = harness();
+		Object.assign(h.stored.playback, { shuffle: true, repeat: "all" });
+		await h.engine.start();
+		const only = track("t1");
+		await h.engine.play(only, [only]);
+		await settle();
+		h.engine.pause();
+		await h.engine.play();
+		await settle();
+		expect(resolved(h)).toEqual(["t1", "t1"]);
+	});
+
+	it("keeps the prepared replay when shuffle is turned on under repeat one", async () => {
+		const h = harness();
+		h.stored.playback.repeat = "one";
+		await h.engine.start();
+		const queue = [track("t1"), track("t2")];
+		await h.engine.play(queue[0], queue);
+		await settle();
+		h.engine.toggleShuffle();
+		await settle();
+		expect(resolved(h)).toEqual(["t1", "t1"]);
+	});
+
+	it("starts a context again that lost its output while the track was starting", async () => {
+		const h = await playing(["t1", "t2"]);
+		const context = h.audioContext()! as EventTarget & { state: string; resume: () => Promise<void> };
+		let ready = () => {};
+		h.audio[0].play = () => new Promise((done) => (ready = done));
+		const resume = vi.fn(async () => {});
+		context.resume = resume;
+		const started = h.engine.play(h.queue[0], h.queue);
+		await settle();
+		context.state = "suspended";
+		context.dispatchEvent(new Event("statechange"));
+		resume.mockClear();
+		ready();
+		await started;
+		expect(h.engine.getSnapshot().playback.status).toBe("playing");
+		expect(resume).toHaveBeenCalledTimes(1);
+		h.engine.dispose();
+	});
+
+	it("still extends the queue when playback was paused and resumed while the radio loaded", async () => {
+		const h = await playing(["t1"], { radio: [track("r1")], radioDelay: 20 });
+		h.engine.pause();
+		await h.engine.play();
+		await vi.waitFor(() => expect(h.audio[1].src).toContain("r1"));
+		expect(h.query).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not add a radio to a queue that replaced the one it was asked for", async () => {
+		const h = await playing(["t1"], { radio: [track("r1")], radioDelay: 20 });
+		h.engine.setQueue([h.queue[0]!, track("t2")]);
+		await new Promise((done) => setTimeout(done, 40));
+		expect(h.engine.getSnapshot().playback.queue.map((item) => item.id)).toEqual(["t1", "t2"]);
+	});
+
+	it("does not ask for radio after radio when every row it gets is refused", async () => {
+		let row = 0;
+		const h = harness();
+		h.query.mockImplementation(async () => ({ items: [{ ...track(`r${row++}`), unavailable: true }] }));
+		await h.engine.start();
+		await h.engine.play(track("t1"), [track("t1")]);
+		await new Promise((done) => setTimeout(done, 20));
+		expect(h.query).toHaveBeenCalledTimes(1);
+	});
+
+	it("plays on from a seek back made after the track ran out", async () => {
+		const h = await playing(["t1", "t2"], { resolveDelay: 20 });
+		h.audio[0].paused = true;
+		h.audio[0].dispatch("ended");
+		h.engine.seek(5);
+		expect(h.audio[0].paused).toBe(false);
+		await vi.waitFor(() => expect(h.audio[1].src).toContain("t2"));
+		await settle();
+		expect(h.engine.getSnapshot().playback.currentTrack?.id).toBe("t1");
+	});
+
+	it("moves on when a track that ran out is paused and resumed before the next one is ready", async () => {
+		const h = await playing(["t1", "t2"], { resolveDelay: 20 });
+		h.audio[0].paused = true;
+		h.audio[0].dispatch("ended");
+		h.engine.pause();
+		await h.engine.play();
+		expect(h.engine.getSnapshot().playback.currentTrack?.id).toBe("t2");
+	});
+
+	it("reports a start that a pause interrupted once it is resumed, and only then", async () => {
+		const h = await playing(["t1", "t2"]);
+		h.command.mockClear();
+		h.engine.next();
+		h.engine.pause();
+		await settle();
+		expect(h.command.mock.calls.map(([command]) => command)).not.toContainEqual(
+			expect.objectContaining({ trackId: "t2" })
+		);
+		await h.engine.play();
+		expect(h.command).toHaveBeenLastCalledWith({ type: "history", trackId: "t2", positionSeconds: 0 });
+	});
+
+	it("reports one start for a track recovered from a failed deck", async () => {
+		const h = await playing(["t1", "t2"]);
+		h.command.mockClear();
+		h.audio[0].currentTime = 30;
+		h.audio[0].dispatch("timeupdate");
+		h.audio[0].dispatch("error");
+		await settle();
+		expect(h.engine.getSnapshot().playback.status).toBe("playing");
+		expect(h.command).not.toHaveBeenCalled();
+	});
+
+	it("starts at the new level a track that was still loading when the level changed", async () => {
+		const h = await playing(["t1", "t2"]);
+		let ready = () => {};
+		h.audio[0].play = () => new Promise((done) => (ready = done));
+		const started = h.engine.play(h.queue[0], h.queue);
+		await settle();
+		h.stored.settings.normalization = "quiet";
+		h.engine.settingsChanged(h.stored.settings);
+		ready();
+		await started;
+		expect(h.gains[1]?.value).toBeCloseTo(10 ** (-11 / 20), 5);
+		expect(h.engine.getSnapshot().gainDb).toBeCloseTo(-11, 5);
+	});
+
+	it("keeps the level of a track that is only resumed", async () => {
+		const h = await playing(["t1", "t2"]);
+		h.engine.pause();
+		const resumed = h.engine.play();
+		h.stored.settings.normalization = "quiet";
+		h.engine.settingsChanged(h.stored.settings);
+		await resumed;
+		expect(h.gains[1]?.value).toBeCloseTo(10 ** (-6 / 20), 5);
 	});
 });

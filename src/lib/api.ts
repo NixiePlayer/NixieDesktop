@@ -1,3 +1,4 @@
+import { updateStoredState } from "#/lib/stored-state";
 import type { MusicEntity, MusicQuery, Page } from "#/shared/contracts";
 
 /**
@@ -144,9 +145,8 @@ export function queryRegions(): Promise<Page<MusicEntity>> {
 export async function rememberSearch(query: string) {
 	const bridge = window.nixie;
 	if (!query || !bridge) return;
-	const stored = await bridge.local.load();
-	await bridge.local.save({
+	await updateStoredState(bridge, (stored) => ({
 		...stored,
 		recentSearches: [query, ...stored.recentSearches.filter((item) => item !== query)].slice(0, 8),
-	});
+	}));
 }

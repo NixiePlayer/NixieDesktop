@@ -32,9 +32,11 @@ import { dropHeldPages, queryRegions } from "#/lib/api";
 import { applyLanguage, language, storedLanguage, useMessages } from "#/lib/i18n";
 import { heldLyrics } from "#/lib/lyrics";
 import { platform } from "#/lib/platform";
+import { updateStoredState } from "#/lib/stored-state";
 import { applyTheme, storedTheme } from "#/lib/theme";
 import { checkForUpdates, useUpdateState } from "#/lib/updates";
 import { cn } from "#/lib/utils";
+import { usePlayer } from "#/player";
 import type { AppInfo, NormalizationLevel, Settings } from "#/shared/contracts";
 import { defaultState } from "#/shared/defaults";
 import type { Language, LanguageSetting } from "#/shared/i18n";
@@ -369,6 +371,7 @@ function SettingsPage() {
 		en: s.general.language.en,
 		it: s.general.language.it,
 	};
+	const player = usePlayer();
 	const info = useAppInfo();
 	const notificationsRefused = useNotificationsRefused();
 
@@ -379,8 +382,8 @@ function SettingsPage() {
 	const save = async (next: Settings) => {
 		setSettings(next);
 		applyTheme(next.theme);
-		const state = await window.nixie?.local.load();
-		if (state) await window.nixie?.local.save({ ...state, settings: next });
+		if (window.nixie) await updateStoredState(window.nixie, (state) => ({ ...state, settings: next }));
+		player.settingsChanged(next);
 	};
 
 	/**
